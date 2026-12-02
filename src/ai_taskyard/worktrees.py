@@ -70,6 +70,22 @@ def branch_exists(repo: Path, branch: str) -> bool:
     return branch_commit(repo, branch) is not None
 
 
+def commit_exists(repo: Path, commit: str) -> bool:
+    return git(["cat-file", "-e", f"{commit}^{{commit}}"], cwd=repo).ok
+
+
+def is_ancestor(repo: Path, ancestor: str, commit: str) -> bool:
+    """True if `ancestor` is `commit` or in its history."""
+    return git(["merge-base", "--is-ancestor", ancestor, commit], cwd=repo).ok
+
+
+def fast_forward(worktree: Path, commit: str) -> None:
+    """Move the worktree's branch forward to `commit`, which must build on it."""
+    result = git(["merge", "--ff-only", "--quiet", commit], cwd=worktree, timeout_s=600)
+    if not result.ok:
+        raise WorktreeError(f"couldn't move {worktree} forward: {result.stderr.strip()}")
+
+
 def add_detached(repo: Path, path: Path, commit: str) -> None:
     """Create a worktree at `path` showing `commit`, not on any branch."""
     path.parent.mkdir(parents=True, exist_ok=True)

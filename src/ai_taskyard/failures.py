@@ -8,8 +8,8 @@ Mechanical failures are handled here, the same way every time and without AI:
                               pause that runner for every task, and ask you
     still failing             ask you, with the error
 
-Work failures (a check failed the work, the worker stalled) need a judgement call. The
-orchestrator makes it from M6; until then they wait for you, except the two SPEC.md spells
+Work failures (a check failed the work, the worker stalled) need a judgement call, so they
+go to the orchestrator through the decision queue (decisions.py), except the two SPEC.md spells
 out: a first failed evidence check and a first verifier fail go straight back to the worker.
 """
 
@@ -28,12 +28,14 @@ RETRY = "retry"
 PAUSE_RUNNER = "pause_runner"
 NEEDS_YOU = "needs_you"
 
-# The tool never got to work on the task, so the run doesn't use up a worker attempt.
+# Runs that don't use up a worker attempt: the tool never got to work on the task, or the
+# worker stopped to ask questions.
 NOT_AN_ATTEMPT = (
     FailureKind.RATE_LIMIT,
     FailureKind.AUTH,
     FailureKind.STARTUP,
     FailureKind.MISSING,
+    FailureKind.QUESTIONS,  # it stopped to ask; the answer restarts it (SPEC.md 6.5)
 )
 
 # Only you can fix these: AI Taskyard never signs in or accepts prompts for you.

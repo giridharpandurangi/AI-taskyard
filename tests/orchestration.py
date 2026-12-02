@@ -9,6 +9,12 @@ from ai_taskyard.runners.fake import FakeReply
 
 ITEM = re.compile(r"^Write `\.task/decisions/(T-\d+)\.md` with one of: (.*)\.$", re.MULTILINE)
 
+# What a plan checks when the owner gave no "done when" (the old starter plan's defaults).
+DEFAULT_CRITERIA = (
+    "The change does what the task asks.",
+    "No test fails that wasn't already failing before the change.",
+)
+
 # Return (choice, text) to decide, None for the default answer, or SKIP to write nothing.
 SKIP = ("", "")
 Chooser = Callable[[str, list[str], str], tuple[str, str] | None]
@@ -36,7 +42,7 @@ def plan_text(
     task_id: str, prompt: str, risk: str = "normal", extra: str = "", criteria=None
 ) -> str:
     items = criteria if criteria is not None else criteria_for(task_id, prompt)
-    items = items or ["The change does what the task asks."]
+    items = items or list(DEFAULT_CRITERIA)
     lines = [
         "## Goal",
         f"Do {task_id}.",

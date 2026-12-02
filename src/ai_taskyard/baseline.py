@@ -64,14 +64,15 @@ def summarize(project: Project, commit_sha: str, outcome: ShellOutcome) -> Basel
     )
 
 
-def describe(baseline: Baseline | None, project: Project) -> list[str]:
-    """Plain-English lines about a baseline, for preflight.md and prompts."""
+def describe(baseline: Baseline | None, project: Project, where: str | None = None) -> list[str]:
+    """Plain-English lines about a baseline, for preflight.md and prompts. `where` names the
+    commit tested, if it isn't the base branch (a child task starts from the work before it)."""
     if not project.test_command:
         return ["No test command is set for this project, so there is no baseline."]
     if baseline is None:
         return ["The baseline wasn't run."]
     head = (
-        f"`{baseline.test_command}` on {project.base_branch} "
+        f"`{baseline.test_command}` on {where or project.base_branch} "
         f"(commit {baseline.commit_sha[:12]}), {baseline.duration_s:g}s:"
     )
     if baseline.status == PASSED:

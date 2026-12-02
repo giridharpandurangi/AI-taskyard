@@ -4,6 +4,7 @@ import json
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +19,7 @@ from ai_taskyard.runners.fake import FakeClock, FakeReply, FakeRunner
 from ai_taskyard.store import Store
 from ai_taskyard.worktrees import branch_commit, branch_exists
 from gitrepo import TEST_IDENTITY, git, make_repo
+from orchestration import always, decide
 
 # A tiny test suite, like pytest: one FAILED line per name in failing.txt.
 CHECK_SCRIPT = """\
@@ -48,8 +50,11 @@ type = "fake"
 [runners.verifier-tool]
 type = "fake"
 
+[runners.lead-tool]
+type = "fake"
+
 [roles]
-orchestrator = "worker-tool"
+orchestrator = "lead-tool"
 worker = "worker-tool"
 verifier = "verifier-tool"
 librarian = "worker-tool"
@@ -120,7 +125,17 @@ def verdict(result: str = "pass", met: bool = True, raw: str | None = None):
     return FakeReply(output="checked it", action=act)
 
 
-def setup(worker_replies=(), verifier_replies=(), worker_check=True, clock=None, patterns=()):
+def setup(
+    worker_replies=(),
+    verifier_replies=(),
+    worker_check=True,
+    clock=None,
+    patterns=(),
+    orchestrator_replies=(),
+    orchestrator_default=None,
+):
+    """Fake runners for every role. The orchestrator ("lead-tool") answers every item in its
+    prompt with a sensible default (tests/orchestration.py) unless given replies."""
     timing = {"clock": clock, "sleep": clock.sleep} if clock else {}
     worker = FakeRunner(
         "worker-tool",
@@ -130,10 +145,18 @@ def setup(worker_replies=(), verifier_replies=(), worker_check=True, clock=None,
         **timing,
     )
     verifier = FakeRunner("verifier-tool", verifier_replies, **timing)
+    lead = FakeRunner(
+        "lead-tool",
+        orchestrator_replies,
+        default=orchestrator_default if orchestrator_default is not None else decide(),
+        **timing,
+    )
     roles = {role: "worker-tool" for role in REQUIRED_ROLES}
     roles["verifier"] = "verifier-tool"
+    roles["orchestrator"] = "lead-tool"
     runner_setup = RunnerSetup(
-        runners={"worker-tool": worker, "verifier-tool": verifier}, roles=roles
+        runners={"worker-tool": worker, "verifier-tool": verifier, "lead-tool": lead},
+        roles=roles,
     )
     return runner_setup, worker, verifier
 
@@ -162,6 +185,22 @@ def sleeper(clock):
         time.sleep(0.002)  # let test runs (real processes) get on meanwhile
 
     return sleep
+
+
+def tick_until_working(engine, task_id, ticks=50):
+    """Tick until the task's worker runs (the orchestrator plans the task first)."""
+    for _ in range(ticks):
+        engine.tick()
+        job = engine.jobs.get(task_id)
+        if job is not None and job.kind == "worker":
+            return
+        time.sleep(0.002)
+    raise AssertionError(f"{task_id}'s worker never started")
+
+
+def worker_log(home, task_id, number=1) -> Path:
+    """The task's `number`th worker run log (runs/ also has the orchestrator's)."""
+    return sorted((home / "tasks" / task_id / "runs").glob("*-worker.log"))[number - 1]
 
 
 def task_state(home, task_id) -> str:
@@ -210,8 +249,9 @@ def test_a_task_goes_all_the_way_to_done(home, repo):
         assert (folder / name).is_file(), name
     assert json.loads((folder / "verdict-1.json").read_text())["result"] == "pass"
     assert sorted(p.name for p in (folder / "runs").iterdir()) == [
-        "0001-worker.log",
-        "0002-verifier.log",
+        "0001-orchestrator.log",
+        "0002-worker.log",
+        "0003-verifier.log",
     ]
     with Store.open(home) as store:
         assert [(c.kind, c.passed) for c in store.checks_for(task_id)] == [
@@ -290,17 +330,79 @@ def test_forbidden_paths_and_secrets_fail_the_evidence_check(home):
     assert all(key not in reason for reason in reasons(home, task_id))
 
 
-def test_worker_questions_wait_for_you(home):
+def asks(question="Which greeting: hi or hello?"):
+    def act(request):
+        (request.workdir / ".task" / "questions.md").write_text(question)
+
+    return FakeReply(output="I have a question", action=act)
+
+
+def test_the_orchestrator_answers_the_workers_questions(home):
+    task_id = add(home)
+    answer = always("answer", "Use hello.")
+    runner_setup, worker, _ = setup(
+        [asks(), commits({"hello.txt": "hello\n"})],
+        [verdict()],
+        orchestrator_default=decide(answer),
+    )
+    run_engine(home, runner_setup)
+    assert task_state(home, task_id) == "done"
+    assert len(worker.requests) == 2
+    assert "Use hello." in worker.requests[1].prompt  # the answer reaches the worker
+    questions = (home / "tasks" / task_id / "questions.md").read_text()
+    assert "Which greeting: hi or hello?" in questions
+    assert "## Answered by the orchestrator" in questions
+    with Store.open(home) as store:
+        assert store.worker_attempts(task_id, NOT_AN_ATTEMPT) == 1  # asking isn't an attempt
+    decided = (home / "tasks" / task_id / "decisions.md").read_text()
+    assert "answer (question)" in decided
+
+
+def test_questions_only_you_can_answer_wait_for_you(home, run):
     task_id = add(home)
 
-    def asks(request):
-        (request.workdir / ".task" / "questions.md").write_text("Which greeting: hi or hello?")
+    def ask_you(task_id, choices, prompt):
+        if "answer" in choices:  # the worker's question, not the plan
+            return "ask_you", "Which greeting does the owner want: hi or hello?"
+        return None
 
-    runner_setup, *_ = setup([FakeReply(action=asks)], [])
+    runner_setup, worker, _ = setup(
+        [asks(), commits({"hello.txt": "hi\n"})], [verdict()], orchestrator_default=decide(ask_you)
+    )
     run_engine(home, runner_setup)
     assert task_state(home, task_id) == "needs_you"
-    assert "Which greeting: hi or hello?" in last_reason(home, task_id)
-    assert "Which greeting" in (home / "tasks" / task_id / "questions.md").read_text()
+    reason = last_reason(home, task_id)
+    assert reason.startswith("the worker has questions only you can answer:")
+    assert "Which greeting does the owner want: hi or hello?" in reason
+    assert reason.endswith(f'Answer with `ai-taskyard answer {task_id} --text "..."`.')
+    _, out, _ = run_cli(home, run, "run", "--once")  # nothing to run: it shows what's waiting
+    assert f'ai-taskyard show {task_id}, then answer {task_id} --text "..."' in out
+
+    code, out, _ = run_cli(home, run, "answer", task_id, "--text", "hi, please")
+    assert code == 0
+    assert out.startswith(f"Answered {task_id}.")
+    run_engine(home, runner_setup)
+    assert task_state(home, task_id) == "done"
+    assert "hi, please" in worker.requests[1].prompt
+    assert "## Answered by you" in (home / "tasks" / task_id / "questions.md").read_text()
+
+
+def test_the_orchestrator_answers_three_rounds_then_asks_you(home):
+    task_id = add(home)
+    answer = always("answer", "Keep going.")
+    runner_setup, worker, _ = setup(
+        [asks("Q1?"), asks("Q2?"), asks("Q3?"), asks("Q4?")],
+        [],
+        orchestrator_default=decide(answer),
+    )
+    run_engine(home, runner_setup)
+    assert len(worker.requests) == 4
+    assert task_state(home, task_id) == "needs_you"
+    reason = last_reason(home, task_id)
+    assert reason.startswith(
+        "the worker has more questions, after 3 rounds answered by the orchestrator:"
+    )
+    assert "Q4?" in reason
 
 
 def test_a_crashed_worker_is_tried_again_once_then_waits_for_you(home):
@@ -377,18 +479,26 @@ def test_a_first_verifier_fail_goes_straight_back_to_the_worker(home):
     assert "- Not met: The change does what the task asks.\n  Evidence: checked" in second
 
 
-def test_a_second_verifier_fail_waits_for_you(home):
+def test_a_second_verifier_fail_goes_to_the_orchestrator(home):
     task_id = add(home)
     fail = verdict("fail", met=False)
+    escalate = always("escalate", "Tried twice. Suggest: say which greeting you want.")
     runner_setup, worker, _ = setup(
-        [commits({"a.txt": "a"}), commits({"a.txt": "b"})], [fail, fail]
+        [commits({"a.txt": "a"}), commits({"a.txt": "b"})],
+        [fail, fail],
+        orchestrator_default=decide(escalate),
     )
     run_engine(home, runner_setup)
     assert task_state(home, task_id) == "needs_you"
-    reason = last_reason(home, task_id)
-    assert reason.startswith("the verifier failed the work (verdict-2.json)")
-    assert reason.endswith("; it failed this check before")
+    assert last_reason(home, task_id) == (
+        "the orchestrator handed it to you:\nTried twice. Suggest: say which greeting you want."
+    )
     assert len(worker.requests) == 2
+    with Store.open(home) as store:
+        [item] = [d for d in store.decisions("done", task_id) if d.kind != "plan"]
+    assert item.kind == "failure"
+    assert item.detail.startswith("the verifier failed the work (verdict-2.json)")
+    assert item.detail.endswith("; it failed this check before")
 
 
 def test_an_unreadable_verdict_is_asked_for_again(home):
@@ -427,10 +537,18 @@ def test_the_verifiers_changes_are_thrown_away(home, repo):
 
 def test_a_newly_failing_test_fails_tests_by_code(home):
     task_id = add(home)
-    runner_setup, *_ = setup([commits({"failing.txt": "t_old t_new"})], [verdict()])
+    escalate = always("escalate", "t_new broke.")
+    runner_setup, *_ = setup(
+        [commits({"failing.txt": "t_old t_new"})],
+        [verdict()],
+        orchestrator_default=decide(escalate),
+    )
     run_engine(home, runner_setup)
     assert task_state(home, task_id) == "needs_you"
-    assert "tests by code: 1 test(s) fail that passed before: t_new" in last_reason(home, task_id)
+    assert "1 test(s) fail that passed before: t_new" in check_detail(home, task_id, "tests")
+    with Store.open(home) as store:
+        [item] = [d for d in store.decisions("done", task_id) if d.kind != "plan"]
+    assert item.detail == "tests by code: 1 test(s) fail that passed before: t_new"
 
 
 def test_tests_that_already_failed_dont_count(home):
@@ -505,7 +623,7 @@ def test_only_as_many_tasks_as_free_slots_start(home, repo):
     runner_setup, worker, _ = hanging_worker()
     with Store.open(home) as store:
         engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
-        engine.tick()
+        tick_until_working(engine, first)
         assert {r.id: r.state for r in store.list_tasks()} == {first: "working", second: "queued"}
         assert free_slots(store, load_config(home)) == 0
         engine.tick()
@@ -526,32 +644,34 @@ def test_cancelling_a_task_stops_its_worker(home):
     runner_setup, worker, _ = hanging_worker()
     with Store.open(home) as store:
         engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
-        engine.tick()
+        tick_until_working(engine, task_id)
         assert task_state(home, task_id) == "working"
         store.set_state(task_id, "cancelled", "cancelled by you")
         engine.tick()
         assert engine.jobs == {}
         assert store.jobs() == []
-        assert (home / "tasks" / task_id / "runs" / "0001-worker.log").is_file()
-    assert "stopped" in (home / "tasks" / task_id / "runs" / "0001-worker.log").read_text()
+    assert "stopped" in worker_log(home, task_id).read_text()
 
 
 def test_ctrl_c_stops_workers_and_says_how_to_go_on(home):
     task_id = add(home)
     runner_setup, *_ = hanging_worker()
 
-    def interrupt(seconds):
-        raise KeyboardInterrupt
-
     with Store.open(home) as store:
         engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
+
+        def interrupt(seconds):
+            if task_id in engine.jobs:  # once the worker runs
+                raise KeyboardInterrupt
+            time.sleep(0.002)
+
         engine.run_forever(sleep=interrupt)
     assert task_state(home, task_id) == "queued"  # it carries on with the next `run`
     assert last_reason(home, task_id) == (
         "AI Taskyard was stopped (Ctrl-C) while the worker was running; back in the queue "
         "(1 of 3 worker attempts used)"
     )
-    log = (home / "tasks" / task_id / "runs" / "0001-worker.log").read_text()
+    log = worker_log(home, task_id).read_text()
     assert "failure: interrupted" in log
     assert "stopped by AI Taskyard: the worker was cut short: AI Taskyard was stopped" in log
 
@@ -560,7 +680,9 @@ def test_a_restart_finds_what_a_crash_interrupted(home):
     task_id = add(home)
     runner_setup, *_ = hanging_worker()
     with Store.open(home) as store:
-        Engine(store, load_config(home), setup=runner_setup, settle_seconds=0).tick()
+        tick_until_working(
+            Engine(store, load_config(home), setup=runner_setup, settle_seconds=0), task_id
+        )
         # the process dies here: no stop, no clean-up
     with Store.open(home) as store:
         engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
@@ -572,7 +694,7 @@ def test_a_restart_finds_what_a_crash_interrupted(home):
         )
         assert store.jobs() == []
         assert store.worker_attempts(task_id) == 1  # it counts as an attempt
-    log = (home / "tasks" / task_id / "runs" / "0001-worker.log").read_text()
+    log = worker_log(home, task_id).read_text()
     assert "runner: worker-tool" in log
     assert "failure: interrupted" in log
 
@@ -704,7 +826,7 @@ def test_a_sign_in_prompt_pauses_the_runner_until_you_retry(home, repo, run):
     assert 'watcher: the worker showed "sign in" and has waited there since; stopped it' in notes(
         home, first
     )
-    log = (home / "tasks" / first / "runs" / "0001-worker.log").read_text()
+    log = worker_log(home, first).read_text()
     assert "failure: startup" in log
     # The other task doesn't start on the paused runner: it waits for you too.
     assert task_state(home, second) == "needs_you"
@@ -757,24 +879,26 @@ def test_a_lost_login_pauses_the_runner(home):
         assert list(store.paused_runners()) == ["worker-tool"]
 
 
-def test_a_stalled_worker_is_stopped_and_waits_for_you(home):
+def test_a_stalled_worker_is_left_to_the_orchestrator(home):
     task_id = add(home)
     clock = FakeClock()
     quiet = FakeReply(output="thinking...", hang=True, quiet_after_s=60)
-    runner_setup, *_ = setup([quiet], [], clock=clock)
+    stop = always("stop", "It has been silent for ten minutes; over to the owner.")
+    runner_setup, *_ = setup([quiet], [], clock=clock, orchestrator_default=decide(stop))
     started = clock()
     run_engine(home, runner_setup, clock=clock, poll_s=30)
     assert task_state(home, task_id) == "needs_you"
-    assert last_reason(home, task_id).startswith(
-        "the worker run failed: the tool stalled: no output and no file change for 10 minutes"
+    assert last_reason(home, task_id) == (
+        "the orchestrator stopped the worker:\n"
+        "It has been silent for ten minutes; over to the owner."
     )
     assert clock() - started >= 60 + 600
-    assert (
-        "watcher: the worker stalled: no output and no file change for 10 minutes; stopped "
-        "it" in notes(home, task_id)
-    )
+    assert any(n.startswith("waiting for the orchestrator") for n in notes(home, task_id))
     with Store.open(home) as store:
         assert store.paused_runners() == {}  # a stall isn't the runner's fault
+        [item] = [d for d in store.decisions("done", task_id) if d.kind != "plan"]
+    assert item.kind == "stalled"
+    assert item.detail == "the worker stalled: no output and no file change for 10 minutes"
 
 
 def test_a_crashed_verifier_is_run_again_on_the_same_round(home):
@@ -832,8 +956,7 @@ def test_stop_halts_a_running_task_and_keeps_its_worktree(home, run):
     runner_setup, *_ = hanging_worker()
     with Store.open(home) as store:
         engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
-        engine.tick()
-        assert store.get_task(task_id).state == "working"
+        tick_until_working(engine, task_id)
         code, out, _ = run_cli(home, run, "stop", task_id)
         assert code == 0
         assert out.startswith(f"Stopped {task_id}.")
@@ -915,8 +1038,7 @@ def test_an_error_in_the_loop_stops_the_tools_it_started(home, monkeypatch):
     runner_setup, *_ = hanging_worker()
     with Store.open(home) as store:
         engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
-        engine.tick()
-        assert store.get_task(task_id).state == "working"
+        tick_until_working(engine, task_id)
 
         def broken_intake():
             raise OSError("the inbox folder went away")

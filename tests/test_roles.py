@@ -1,13 +1,11 @@
-"""The starter plan, the prompt templates and the helpers shared by the AI roles."""
+"""The prompt templates and the helpers shared by the AI roles."""
 
 from datetime import datetime
 from string import Template
 
 import pytest
 
-from ai_taskyard.checks import check_plan, parse_plan
 from ai_taskyard.models import Task
-from ai_taskyard.plans import DEFAULT_CRITERIA, starter_plan
 from ai_taskyard.prompts import render
 from ai_taskyard.roles import ActiveRun, describe_failure, finish_run, quoted
 from ai_taskyard.roles.worker import add_note
@@ -30,26 +28,6 @@ def task(what: str = "Say hello.", done_when: str = "") -> Task:
         what=what,
         done_when=done_when,
     )
-
-
-def test_starter_plan_passes_the_plan_check():
-    plan = starter_plan(task(), "normal")
-    assert check_plan(plan, task()).ok
-    parsed = parse_plan(plan)
-    assert parsed.goal == "Say hello."
-    assert parsed.done_when == list(DEFAULT_CRITERIA)
-    assert parsed.sections["risk"] == "normal"
-
-
-def test_starter_plan_keeps_your_criteria_word_for_word():
-    mine = task(done_when="- hello.txt says hello\n- It's in the README")
-    plan = starter_plan(mine, "high")
-    assert check_plan(plan, mine).ok
-    assert parse_plan(plan).done_when == ["hello.txt says hello", "It's in the README"]
-
-
-def test_starter_plan_uses_the_title_when_there_is_no_description():
-    assert parse_plan(starter_plan(task(what=""), "normal")).goal == "Greet people"
 
 
 @pytest.mark.parametrize("role", ["worker", "verifier", "orchestrator"])

@@ -23,7 +23,7 @@ from ai_taskyard.loop import Engine, Step
 from ai_taskyard.models import FINAL_STATES, RISK_LEVELS, STATES
 from ai_taskyard.preflight import TASK_ROLES
 from ai_taskyard.redact import printable
-from ai_taskyard.roles.worker import add_note
+from ai_taskyard.roles.worker import add_note, answer_questions, open_questions
 from ai_taskyard.runlock import RunLock
 from ai_taskyard.runners import RunnerConfigError, load_runner_setup
 from ai_taskyard.store import InvalidMove, Store, TaskNotFound, TaskRow, WorkspaceError, now
@@ -152,6 +152,8 @@ def _print_summary(store: Store) -> None:
         print("Waiting for you:")
         for row in waiting:
             move = _YOUR_MOVE[row.state].format(id=row.id)
+            if row.state == "needs_you" and open_questions(store, row.id):
+                move = f'show {row.id}, then answer {row.id} --text "..."'
             print(f"  {row.id}  {row.state:<17}  ai-taskyard {move}")
     _print_paused(store)
 
@@ -237,22 +239,82 @@ def cmd_task_control(args: argparse.Namespace) -> int:
             _check_can_run(row, config)
         if args.command == "retry":  # you've stepped in: AI Taskyard's own retries start afresh
             store.reset_retries(row.id)
-            unpaused = _unpause_task_runners(store, config)
+            unpaused = _unpause_task_runners(store, config, row.id)
         store.set_state(row.id, control.to_state, control.message.format(id=row.id))
+        children = _with_children(store, row.id, args.command)
     print(control.done.format(id=row.id))
+    if children:
+        print(f"Its child tasks too: {', '.join(children)}.")
     for name in unpaused:
         print(f"Runner {name} is no longer paused.")
     return 0
 
 
-def _unpause_task_runners(store: Store, config: Config) -> list[str]:
+STOPPED_WITH_PARENT = "stopped with its parent task"
+
+
+def _with_children(store: Store, task_id: str, command: str) -> list[str]:
+    """`cancel`, `stop` and `retry` on a task split into child tasks apply to them too."""
+    done = []
+    for child in store.children(task_id):
+        if command == "cancel" and child.state not in FINAL_STATES:
+            store.set_state(child.id, "cancelled", f"cancelled with its parent task {task_id}")
+        elif command == "stop" and child.state in STOPPABLE:
+            store.set_state(child.id, "needs_you", f"{STOPPED_WITH_PARENT} {task_id}")
+        elif (
+            command == "retry"
+            and child.state == "needs_you"
+            and store.events(child.id)[-1].message.startswith(STOPPED_WITH_PARENT)
+        ):
+            store.reset_retries(child.id)
+            store.set_state(child.id, "queued", f"retried with its parent task {task_id}")
+        else:
+            continue
+        done.append(child.id)
+    return done
+
+
+def _unpause_task_runners(store: Store, config: Config, task_id: str) -> list[str]:
     """A retry means you've fixed what paused the runners this task uses (SPEC.md 6.7)."""
     setup = load_runner_setup(config.raw)
     names = []
     for role in TASK_ROLES:
         with contextlib.suppress(RunnerConfigError):
             names.append(setup.runner_for(role).name)
+    switched = store.worker_runner(task_id)  # the orchestrator moved its worker to another
+    if switched:
+        names.append(switched)
     return [name for name in dict.fromkeys(names) if store.unpause_runner(name)]
+
+
+def cmd_answer(args: argparse.Namespace) -> int:
+    if args.file:
+        try:
+            text = Path(args.file).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise CommandError(f"can't read {args.file}: {exc}") from None
+    else:
+        text = args.text
+    text = text.strip()
+    if not text:
+        raise CommandError("the answer is empty")
+    workspace = resolve_workspace(args.workspace)
+    with Store.open(workspace) as store:
+        row = store.get_task(args.task_id)
+        if row.state != "needs_you":
+            raise CommandError(
+                f"{row.id} is {row.state}; `answer` works on a task waiting for your answer"
+            )
+        if not open_questions(store, row.id):
+            raise CommandError(
+                f"{row.id} has no open question. If it needs something else, fix that, then "
+                f"`ai-taskyard retry {row.id}`."
+            )
+        _check_can_run(row, load_config(workspace))
+        answer_questions(store, row.id, "you", text)
+        store.set_state(row.id, "queued", f"answered by you: {text.splitlines()[0][:80]}")
+    print(f"Answered {row.id}. It's back in the queue; `ai-taskyard run` picks it up.")
+    return 0
 
 
 def cmd_signoff(args: argparse.Namespace) -> int:
@@ -349,6 +411,7 @@ TASK_DETAIL_FILES = (
     "questions.md",
     "report.md",
     "notes.md",
+    "decisions.md",
 )
 
 
@@ -359,6 +422,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         folder = store.task_dir(row.id)
         work = store.get_work(row.id)
         checks = store.checks_for(row.id)
+        children = store.children(row.id)
 
     print(f"{row.id}  {row.title}")
     print(f"State:    {row.state} (since {_when(row.updated)})")
@@ -372,6 +436,10 @@ def cmd_show(args: argparse.Namespace) -> int:
     if work is not None:
         where = f"worktree {work.worktree}" if work.worktree.exists() else "worktree removed"
         print(f"Branch:   {work.branch} ({where})")
+    if row.parent_id:
+        print(f"Parent:   {row.parent_id} (this is one of its child tasks)")
+    if children:
+        print(f"Children: {', '.join(f'{c.id} ({c.state})' for c in children)}")
 
     for name in ("task.md", *TASK_DETAIL_FILES):
         path = folder / name
@@ -464,6 +532,14 @@ def build_parser() -> argparse.ArgumentParser:
     send_back = command("send-back", cmd_send_back, "send a high-risk task back to the worker")
     send_back.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
     send_back.add_argument("--notes", required=True, help="what the worker should change")
+
+    answer = command(
+        "answer", cmd_answer, "answer a task's open question; it goes back in the queue"
+    )
+    answer.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
+    given = answer.add_mutually_exclusive_group(required=True)
+    given.add_argument("--text", help="your answer")
+    given.add_argument("--file", help="a text file with your answer")
 
     clean = command("cleanup", cmd_cleanup, "remove a task's worktree and branch")
     clean.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")

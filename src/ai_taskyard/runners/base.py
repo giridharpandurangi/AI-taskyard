@@ -25,6 +25,9 @@ class FailureKind:
     STOPPED = "stopped"  # AI Taskyard stopped it on purpose
     STALLED = "stalled"  # no output and no file change for too long; the watcher stopped it
     INTERRUPTED = "interrupted"  # AI Taskyard itself stopped (crash, reboot) during the run
+    # Not a failure: the worker stopped to ask questions. Recorded so the run isn't counted
+    # as one of its attempts (SPEC.md 6.5).
+    QUESTIONS = "questions"
 
 
 @dataclass

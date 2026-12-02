@@ -66,7 +66,8 @@ def build_prompt(
     criteria: list[str],
 ) -> str:
     task = read_task(store, task_id)
-    baseline = describe(cached_baseline(store, project, work.base_commit), project)
+    where = "the work this task builds on" if store.start_commit(task_id) else None
+    baseline = describe(cached_baseline(store, project, work.base_commit), project, where)
     commands = [
         f"- {label}: `{command}`"
         for label, command in (("tests", project.test_command), ("lint", project.lint_command))

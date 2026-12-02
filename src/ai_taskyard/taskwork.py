@@ -34,11 +34,14 @@ def task_worktree_path(store: Store, task_id: str) -> Path:
     return store.workspace / "worktrees" / task_id
 
 
-def ensure_worktree(store: Store, project: Project, task_id: str) -> TaskWork:
-    """The task's worktree, ready for a worker: reused if it's there, else created."""
+def ensure_worktree(
+    store: Store, project: Project, task_id: str, start: str | None = None
+) -> TaskWork:
+    """The task's worktree, ready for a worker: reused if it's there, else created from
+    `start` (a child task starts from the work before it) or the project's base branch."""
     work = store.get_work(task_id)
     if work is None:
-        base = branch_commit(project.path, project.base_branch)
+        base = start or branch_commit(project.path, project.base_branch)
         if base is None:
             raise WorktreeError(f"base branch {project.base_branch!r} not found")
         path = task_worktree_path(store, task_id)

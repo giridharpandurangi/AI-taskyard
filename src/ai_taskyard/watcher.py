@@ -5,9 +5,11 @@
   runner's `startup_block_patterns`) and then went quiet is stuck at it. Either way it's a
   mechanical failure: the runner is paused and you're asked.
 - **Stalls.** After that, it looks every 2 minutes. No output and no file change in the
-  working folder for 10 minutes means the run has stalled.
+  working folder for 10 minutes means the run has stalled. It says so once per quiet spell;
+  the run loop asks the orchestrator what to do about a stalled worker.
+- **Check-ins.** Every 30 minutes of a worker's runtime, a check-in is due: the orchestrator
+  reads its progress and decides whether it carries on (SPEC.md 6.6).
 - **Runtime.** The runner itself stops a run at its time limit (`worker_run_minutes`).
-- Check-ins every 30 minutes need the orchestrator's judgement, so they come with it (M6).
 
 Times are on the engine's clock, so tests can move time on without waiting.
 """
@@ -24,6 +26,7 @@ from ai_taskyard.runners.base import FailureKind, RunHandle, Runner
 WATCH_EVERY_S = 120  # SPEC.md section 12
 STALL_AFTER_S = 600
 PROMPT_QUIET_S = 30  # how long a run must sit after printing a prompt to count as stuck at it
+CHECKIN_EVERY_S = 30 * 60  # SPEC.md section 12
 MAX_SCAN_ENTRIES = 200_000  # beyond this, a working folder counts as changed (never "stalled")
 
 
@@ -44,6 +47,7 @@ class Watch:
         *,
         started: float,
         startup_s: float,
+        checkin_every_s: float | None = None,
     ):
         self.handle = handle
         self.runner = runner
@@ -56,6 +60,21 @@ class Watch:
         self._files_stamp = latest_change(workdir)
         self._startup_over = False
         self._next_look = started + startup_s
+        self._stall_told = False  # a stall has been reported; quiet until activity resumes
+        self.checkin_every_s = checkin_every_s
+        self._next_checkin = started + checkin_every_s if checkin_every_s else None
+
+    def checkin_due(self, now: float) -> bool:
+        """True once each time another `checkin_every_s` of runtime has passed."""
+        if self._next_checkin is None or now < self._next_checkin:
+            return False
+        assert self.checkin_every_s
+        while self._next_checkin <= now:
+            self._next_checkin += self.checkin_every_s
+        return True
+
+    def runtime(self, now: float) -> float:
+        return now - self.started
 
     def check(self, now: float) -> Alarm | None:
         stamp = self.handle.last_activity()
@@ -79,7 +98,8 @@ class Watch:
         self._next_look = now + WATCH_EVERY_S
         if now - self.last_active >= WATCH_EVERY_S:  # quiet for a while: look at the files
             self._files_changed(now)
-        if now - self.last_active >= STALL_AFTER_S:
+        if now - self.last_active >= STALL_AFTER_S and not self._stall_told:
+            self._stall_told = True
             minutes = round(STALL_AFTER_S / 60)
             return Alarm(
                 FailureKind.STALLED, f"stalled: no output and no file change for {minutes} minutes"
@@ -105,6 +125,7 @@ class Watch:
     def _active(self, now: float) -> None:
         self.last_active = now
         self.seen_activity = True
+        self._stall_told = False
 
     def _files_changed(self, now: float) -> bool:
         latest = latest_change(self.workdir, newer_than=self._files_stamp)

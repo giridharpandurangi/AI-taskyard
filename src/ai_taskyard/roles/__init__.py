@@ -48,11 +48,14 @@ def quoted(text: str) -> str:
     return text.rstrip().lstrip("\r\n")  # keep the first line's indent (a diff stat has one)
 
 
-def finish_run(store: Store, run: ActiveRun) -> tuple[RunResult, Path]:
-    """Wait for the run's result, record it, and save its output. Returns the result and log."""
+def finish_run(store: Store, run: ActiveRun, ended_as: str | None = None) -> tuple[RunResult, Path]:
+    """Wait for the run's result, record it, and save its output. Returns the result and log.
+    `ended_as` is recorded as the run's kind if it ended without a failure."""
     result = run.handle.result()
     if run.stop_reason and result.failure_kind == FailureKind.STOPPED:
         result = dataclasses.replace(result, failure_kind=run.stop_reason)
+    elif ended_as and result.ok:
+        result = dataclasses.replace(result, failure_kind=ended_as)
     store.end_job(run.task_id)
     log = _record(
         store, run.task_id, run.role, run.runner_name, run.started, result, run.stop_detail
@@ -141,6 +144,7 @@ def describe_failure(result: RunResult, detail: str = "", lines: int = 15) -> st
         "stopped": "was stopped",
         "stalled": "stalled, so it was stopped",
         "interrupted": "was cut short when AI Taskyard stopped",
+        "questions": "stopped to ask questions",
     }.get(result.failure_kind or "", f"failed ({result.failure_kind})")
     code = f" (exit code {result.exit_code})" if result.exit_code is not None else ""
     tail = short_lines(printable(redact(result.output)).strip())

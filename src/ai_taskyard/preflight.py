@@ -28,6 +28,7 @@ from ai_taskyard.taskwork import check_worktree
 from ai_taskyard.worktrees import (
     WorktreeError,
     branch_commit,
+    commit_exists,
     is_repo,
     temporary_worktree,
 )
@@ -39,6 +40,7 @@ RUNNER_WAIT_TRIES = 3
 MIN_FREE_DISK_BYTES = 1024**3  # 1 GB
 PREFLIGHT_COMMAND_TIMEOUT_S = 600
 OUTPUT_LINES_SHOWN = 30
+STARTS_FROM = "the work of the child task before it"
 
 READY, WAIT, NEEDS_YOU = "planning", "queued", "needs_you"
 
@@ -119,6 +121,14 @@ def _preflight(
     task = _read_task(store, task_id, checks)
     project = _check_project(config, task, store.get_task(task_id).project, checks)
     commit = _check_repository(project, checks) if project else None
+    start = store.start_commit(task_id)
+    if project and commit and start:  # a child task starts from the work before it
+        if commit_exists(project.path, start):
+            checks.append(Check("Starts from", True, f"{STARTS_FROM}, commit {start[:12]}"))
+            commit = start
+        else:
+            detail = f"commit {start[:12]} ({STARTS_FROM}) is gone"
+            checks.append(Check("Starts from", False, detail, NEEDS_YOU))
     if project:
         _check_env(project, checks)
     runner_waits = _check_runners(runner_checks, store.paused_runners(), checks)
@@ -352,7 +362,8 @@ def _write_report(store: Store, config: Config, result: PreflightResult) -> None
     if result.next_state == READY:
         lines += ["", "## Baseline", ""]
         project = config.projects[store.get_task(result.task_id).project]
-        lines += describe(result.baseline, project)
+        where = STARTS_FROM if store.start_commit(result.task_id) else None
+        lines += describe(result.baseline, project, where)
     path = store.task_dir(result.task_id) / "preflight.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8", newline="\n")
