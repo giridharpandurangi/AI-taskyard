@@ -20,7 +20,7 @@ from ai_taskyard.models import (
 )
 from ai_taskyard.redact import printable
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Folders inside the workspace (SPEC.md 9.2).
 WORKSPACE_DIRS = ("inbox", "inbox/processed", "tasks", "worktrees", "knowledge", "daily")
@@ -161,6 +161,23 @@ _MIGRATIONS: dict[int, list[str]] = {
         # The runner the orchestrator switched the task's worker to (SPEC.md 6.7).
         "ALTER TABLE tasks ADD COLUMN worker_runner TEXT",
         "ALTER TABLE tasks ADD COLUMN retries_from_decision INTEGER NOT NULL DEFAULT 0",
+    ],
+    6: [
+        # The librarian's queue (SPEC.md 6.9): tasks it still has to learn from. A row is added
+        # when a task ends after new worker or verifier runs (through_run is the last of them).
+        """CREATE TABLE IF NOT EXISTS learning (
+            seq         INTEGER PRIMARY KEY,
+            task_id     TEXT NOT NULL REFERENCES tasks(id),
+            through_run INTEGER NOT NULL,
+            step        TEXT NOT NULL,   -- librarian | confirm | done | dropped
+            facts       TEXT NOT NULL DEFAULT '',  -- draft fact ids waiting for the verifier
+            tries       INTEGER NOT NULL DEFAULT 0,
+            created     TEXT NOT NULL,
+            started     TEXT,
+            finished    TEXT,
+            outcome     TEXT NOT NULL DEFAULT ''
+        )""",
+        "CREATE INDEX IF NOT EXISTS learning_step ON learning(step)",
     ],
 }
 

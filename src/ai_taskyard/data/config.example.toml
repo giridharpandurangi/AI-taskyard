@@ -71,5 +71,7 @@ max_worker_attempts = 3
 max_child_tasks = 3
 decision_batch = 5
 decision_wait_minutes = 60
+facts_per_lookup = 10
+new_facts_per_task = 5
 daily_max_runs = 100
 daily_max_runtime_hours = 8

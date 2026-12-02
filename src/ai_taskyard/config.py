@@ -63,6 +63,8 @@ class Limits:
     max_child_tasks: int = 3
     decision_batch: int = 5
     decision_wait_minutes: int = 60
+    facts_per_lookup: int = 10
+    new_facts_per_task: int = 5
     daily_max_runs: int = 100
     daily_max_runtime_hours: float = 8.0
 
