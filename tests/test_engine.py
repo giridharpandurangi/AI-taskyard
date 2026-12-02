@@ -384,7 +384,7 @@ def test_questions_only_you_can_answer_wait_for_you(home, run):
     run_engine(home, runner_setup)
     assert task_state(home, task_id) == "done"
     assert "hi, please" in worker.requests[1].prompt
-    assert "## Answered by you" in (home / "tasks" / task_id / "questions.md").read_text()
+    assert "## Answered by the owner" in (home / "tasks" / task_id / "questions.md").read_text()
 
 
 def test_the_orchestrator_answers_three_rounds_then_asks_you(home):

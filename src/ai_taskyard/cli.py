@@ -311,7 +311,7 @@ def cmd_answer(args: argparse.Namespace) -> int:
                 f"`ai-taskyard retry {row.id}`."
             )
         _check_can_run(row, load_config(workspace))
-        answer_questions(store, row.id, "you", text)
+        answer_questions(store, row.id, "the owner", text)
         store.set_state(row.id, "queued", f"answered by you: {text.splitlines()[0][:80]}")
     print(f"Answered {row.id}. It's back in the queue; `ai-taskyard run` picks it up.")
     return 0
