@@ -908,3 +908,26 @@ def test_a_restart_during_the_checks_checks_again(home):
         in notes(home, task_id)
     )
     assert list((home / "worktrees").iterdir()) == []  # the abandoned verifier copy is gone
+
+
+def test_an_error_in_the_loop_stops_the_tools_it_started(home, monkeypatch):
+    task_id = add(home)
+    runner_setup, *_ = hanging_worker()
+    with Store.open(home) as store:
+        engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
+        engine.tick()
+        assert store.get_task(task_id).state == "working"
+
+        def broken_intake():
+            raise OSError("the inbox folder went away")
+
+        monkeypatch.setattr(engine, "_intake", broken_intake)
+        with pytest.raises(OSError):
+            engine.run_forever(sleep=lambda s: None)
+        assert engine.jobs == {}
+        assert store.jobs() == []
+    assert task_state(home, task_id) == "queued"
+    assert last_reason(home, task_id).startswith(
+        "AI Taskyard hit an error (OSError: the inbox folder went away) while the worker was "
+        "running"
+    )

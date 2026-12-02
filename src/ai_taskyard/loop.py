@@ -195,8 +195,8 @@ class Engine:
                 if wait is None:
                     return
                 sleep(max(poll_s, wait))
-        except KeyboardInterrupt:
-            self.stop_all("AI Taskyard was stopped (Ctrl-C)")
+        except BaseException as exc:
+            self.stop_all(_why_stopped(exc))
             raise
 
     def run_forever(self, sleep: Callable[[float], None] = time.sleep) -> None:
@@ -206,8 +206,11 @@ class Engine:
             while True:
                 if not self.tick():
                     sleep(1.0 if self.jobs else INBOX_POLL_S)
-        except KeyboardInterrupt:
-            self.stop_all("AI Taskyard was stopped (Ctrl-C)")
+        except BaseException as exc:
+            # Never leave AI tools running with nobody watching them.
+            self.stop_all(_why_stopped(exc))
+            if not isinstance(exc, KeyboardInterrupt):
+                raise
 
     def tick(self) -> int:
         """One pass. Returns how many steps were taken."""
@@ -228,6 +231,8 @@ class Engine:
         Interrupted AI runs are recorded. A task whose worker was cut short goes back to the
         queue, which counts as an attempt; one whose checks were cut short checks again."""
         for job in self.store.jobs():
+            if job.task_id in self.jobs:  # this engine's own, still running
+                continue
             if job.kind in ("worker", "verifier"):
                 record_interrupted(
                     self.store, job.task_id, job.kind, job.runner or "?", _parse(job.started)
@@ -819,6 +824,12 @@ class Engine:
         self.steps.append(step)
         if self.on_step:
             self.on_step(step)
+
+
+def _why_stopped(exc: BaseException) -> str:
+    if isinstance(exc, KeyboardInterrupt):
+        return "AI Taskyard was stopped (Ctrl-C)"
+    return f"AI Taskyard hit an error ({type(exc).__name__}: {exc})"
 
 
 def _parse(stamp: str) -> datetime:
