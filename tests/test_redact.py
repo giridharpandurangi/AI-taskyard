@@ -1,6 +1,6 @@
 import pytest
 
-from ai_taskyard.redact import REDACTED, find_secrets, redact
+from ai_taskyard.redact import REDACTED, find_secrets, printable, redact, short_lines
 
 # Built from pieces so this file doesn't look like it holds real secrets.
 AWS = "AKIA" + "ABCDEFGHIJKLMNOP"
@@ -63,3 +63,18 @@ def test_redact_hides_a_cut_off_private_key_to_the_end():
 
 def test_each_kind_is_named_once():
     assert find_secrets(f"{AWS} and {AWS}") == ["AWS access key"]
+
+
+def test_printable_removes_terminal_codes_and_control_characters():
+    coloured = "\x1b[31merror:\x1b[0m bad\r\n"
+    assert printable(coloured) == "error: bad\n"
+    title = "\x1b]0;new window title\x07done"
+    assert printable(title) == "done"
+    assert printable("1 | " + "\x00" * 50 + "x") == "1 | x"  # a damaged file echoed by a tool
+    assert printable("tab\tand ünïcode\nkept") == "tab\tand ünïcode\nkept"
+    assert printable("spinner\rdone") == "spinnerdone"
+
+
+def test_short_lines_cuts_long_lines_only():
+    text = "short\n" + "x" * 500 + "\n" + "  |" + " " * 400 + "^"
+    assert short_lines(text, longest=10).splitlines() == ["short", "xxxxxxxxxx ...", "  | ..."]

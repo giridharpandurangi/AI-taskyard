@@ -9,9 +9,9 @@ from ai_taskyard.checks import check_plan, parse_plan
 from ai_taskyard.models import Task
 from ai_taskyard.plans import DEFAULT_CRITERIA, starter_plan
 from ai_taskyard.prompts import render
-from ai_taskyard.roles import ActiveRun, finish_run, quoted
+from ai_taskyard.roles import ActiveRun, describe_failure, finish_run, quoted
 from ai_taskyard.roles.worker import add_note
-from ai_taskyard.runners.base import RunRequest
+from ai_taskyard.runners.base import RunRequest, RunResult
 from ai_taskyard.runners.fake import FakeRunner
 from ai_taskyard.store import Store
 
@@ -125,3 +125,24 @@ def test_run_logs_are_numbered_per_task_and_hide_secrets(tmp_path):
     assert key not in text
     assert "done; used [hidden: looks like a secret]" in text
     assert "role: worker\nrunner: tool\n" in text
+
+
+def test_a_failed_runs_output_is_shown_tidied():
+    # What a real tool printed when it couldn't read its own damaged config file.
+    output = (
+        "Error loading config.toml:\nconfig.toml:1:2658: key with no value\n  |\n1 | "
+        + "\x00" * 2600
+        + "\n  |"
+        + " " * 2600
+        + "^\n\x1b[31mfatal\x1b[0m"
+    )
+    text = describe_failure(RunResult(1, output, 0.1, "crash"))
+    assert text.splitlines() == [
+        "the tool stopped with an error (exit code 1):",
+        "Error loading config.toml:",
+        "config.toml:1:2658: key with no value",
+        "  |",
+        "1 |",
+        "  | ...",
+        "fatal",
+    ]

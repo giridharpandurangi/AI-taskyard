@@ -370,3 +370,9 @@ def test_paused_runners(store):
     assert store.unpause_runner("standard")
     assert not store.unpause_runner("standard")
     assert sorted(store.paused_runners()) == ["other"]
+
+
+def test_history_is_stored_as_plain_text(store):
+    task = add(store)
+    store.add_note(task.id, "\x1b[1mbold\x1b[0m and a NUL\x00 here")
+    assert store.events(task.id)[-1].message == "bold and a NUL here"

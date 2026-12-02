@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ai_taskyard.models import Task
-from ai_taskyard.redact import redact
+from ai_taskyard.redact import printable, redact, short_lines
 from ai_taskyard.runners.base import FailureKind, RunHandle, RunResult
 from ai_taskyard.store import Store, now
 
@@ -126,5 +126,6 @@ def describe_failure(result: RunResult, detail: str = "", lines: int = 15) -> st
         "interrupted": "was cut short when AI Taskyard stopped",
     }.get(result.failure_kind or "", f"failed ({result.failure_kind})")
     code = f" (exit code {result.exit_code})" if result.exit_code is not None else ""
-    tail = "\n".join(redact(result.output).strip().splitlines()[-lines:])
+    tail = short_lines(printable(redact(result.output)).strip())
+    tail = "\n".join(tail.splitlines()[-lines:])
     return f"the tool {what}{code}" + (f":\n{tail}" if tail else "")

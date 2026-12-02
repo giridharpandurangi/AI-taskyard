@@ -18,6 +18,7 @@ from ai_taskyard.models import (
     format_source_id,
     format_task_id,
 )
+from ai_taskyard.redact import printable
 
 SCHEMA_VERSION = 4
 
@@ -777,7 +778,7 @@ class Store:
         self._db.execute(
             "INSERT INTO events (task_id, at, kind, from_state, to_state, message)"
             " VALUES (?, ?, ?, ?, ?, ?)",
-            (task_id, now().isoformat(), kind, from_state, to_state, message),
+            (task_id, now().isoformat(), kind, from_state, to_state, printable(message)),
         )
 
 

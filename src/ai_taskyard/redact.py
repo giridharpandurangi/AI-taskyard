@@ -2,6 +2,9 @@
 
 Used by the evidence check (no added line may contain one) and to hide them in logs and reports
 copied from the AI tools. It's a best-effort pattern filter, not a guarantee.
+
+Also here: `printable()`, which removes terminal control codes from text an AI tool wrote, so
+it can't garble or take over your terminal when AI Taskyard shows it.
 """
 
 from __future__ import annotations
@@ -33,6 +36,12 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 
 REDACTED = "[hidden: looks like a secret]"
 
+# Terminal escape sequences (colours, cursor moves, window titles) and other control
+# characters. Tabs and newlines are kept.
+_ESCAPES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+LONGEST_LINE = 300  # longer lines of tool output are cut when shown in a message
+
 
 def find_secrets(text: str) -> list[str]:
     """The kinds of secret that `text` seems to contain, without repeats."""
@@ -52,6 +61,23 @@ def redact(text: str) -> str:
     for _, pattern in SECRET_PATTERNS:
         text = pattern.sub(_hide, text)
     return text
+
+
+def printable(text: str) -> str:
+    """`text` without terminal escape codes or control characters (tabs and newlines stay)."""
+    text = _ESCAPES.sub("", text.replace("\r\n", "\n"))
+    return _CONTROL.sub("", text)
+
+
+def short_lines(text: str, longest: int = LONGEST_LINE) -> str:
+    """`text` with each line cut to `longest` characters, for a message rather than a log."""
+    lines = []
+    for line in text.splitlines():
+        line = line.rstrip()
+        if len(line) > longest:
+            line = line[:longest].rstrip() + " ..."
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def _hide(match: re.Match[str]) -> str:

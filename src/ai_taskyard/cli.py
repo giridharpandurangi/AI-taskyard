@@ -22,6 +22,7 @@ from ai_taskyard.intake.cli_input import AddError, add_from_cli
 from ai_taskyard.loop import Engine, Step
 from ai_taskyard.models import FINAL_STATES, RISK_LEVELS, STATES
 from ai_taskyard.preflight import TASK_ROLES
+from ai_taskyard.redact import printable
 from ai_taskyard.roles.worker import add_note
 from ai_taskyard.runlock import RunLock
 from ai_taskyard.runners import RunnerConfigError, load_runner_setup
@@ -377,11 +378,11 @@ def cmd_show(args: argparse.Namespace) -> int:
         if path.is_file():
             print()
             print(f"--- {name} ---")
-            print(path.read_text(encoding="utf-8").rstrip())
+            print(printable(path.read_text(encoding="utf-8", errors="replace")).rstrip())
     for path in sorted(folder.glob("verdict-*.json")):
         print()
         print(f"--- {path.name} ---")
-        print(path.read_text(encoding="utf-8").rstrip())
+        print(printable(path.read_text(encoding="utf-8", errors="replace")).rstrip())
 
     if checks:
         print()
@@ -389,7 +390,8 @@ def cmd_show(args: argparse.Namespace) -> int:
         width = max(len(check.kind) for check in checks)
         for check in checks:
             result = "passed" if check.passed else "FAILED"
-            print(f"  round {check.round}  {check.kind:<{width}}  {result}  {check.detail}")
+            detail = printable(check.detail)
+            print(f"  round {check.round}  {check.kind:<{width}}  {result}  {detail}")
 
     print()
     print("History:")
@@ -400,7 +402,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             what = "created"
         else:
             what = "note"
-        message = f"  {event.message}" if event.message else ""
+        message = f"  {printable(event.message)}" if event.message else ""
         print(f"  {_when(event.at)}  {what}{message}")
     return 0
 

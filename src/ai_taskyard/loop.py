@@ -42,6 +42,7 @@ from ai_taskyard.models import Task
 from ai_taskyard.plans import starter_plan
 from ai_taskyard.preflight import MIN_FREE_DISK_BYTES, READY, WAIT, RunnerChecks, run_preflight
 from ai_taskyard.procs import ShellOutcome, run_shell
+from ai_taskyard.redact import printable
 from ai_taskyard.roles import ActiveRun, finish_run, read_task, record_interrupted
 from ai_taskyard.roles.verifier import VerifierRun, finish_verifier, start_verifier
 from ai_taskyard.roles.worker import add_note, finish_worker, start_worker
@@ -820,7 +821,7 @@ class Engine:
         self._move(task_id, "needs_you", reason)
 
     def _say(self, task_id: str, text: str) -> None:
-        step = Step(task_id, text)
+        step = Step(task_id, printable(text))
         self.steps.append(step)
         if self.on_step:
             self.on_step(step)

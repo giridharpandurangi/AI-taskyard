@@ -8,7 +8,7 @@ from pathlib import Path
 from ai_taskyard.baseline import cached_baseline, describe
 from ai_taskyard.config import Config, Project
 from ai_taskyard.prompts import render
-from ai_taskyard.redact import redact
+from ai_taskyard.redact import printable, redact
 from ai_taskyard.roles import (
     ActiveRun,
     describe_failure,
@@ -92,7 +92,7 @@ def finish_worker(store: Store, run: ActiveRun) -> WorkerOutcome:
         source = folder / name
         if not source.is_file():
             continue
-        text = redact(source.read_text(encoding="utf-8", errors="replace"))
+        text = printable(redact(source.read_text(encoding="utf-8", errors="replace")))
         if name == "questions.md":
             questions = text.strip()
             if questions:
