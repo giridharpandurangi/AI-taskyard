@@ -1,4 +1,5 @@
 import sys
+import threading
 import time
 
 import pytest
@@ -49,6 +50,26 @@ def test_run_shell_timeout(tmp_path):
     assert outcome.exit_code is None
     assert not outcome.ok
     assert time.monotonic() - started < 20
+
+
+def test_run_shell_can_be_stopped(tmp_path):
+    stop = threading.Event()
+    threading.Timer(0.5, stop.set).start()
+    started = time.monotonic()
+    outcome = run_shell(
+        f'{PY} -c "import time; time.sleep(30)"', cwd=tmp_path, timeout_s=60, stop=stop
+    )
+    assert outcome.stopped
+    assert not outcome.timed_out
+    assert outcome.exit_code is None
+    assert not outcome.ok
+    assert time.monotonic() - started < 20
+
+
+def test_run_shell_with_a_stop_event_that_isnt_set(tmp_path):
+    outcome = run_shell(f'{PY} -c "print(42)"', cwd=tmp_path, timeout_s=60, stop=threading.Event())
+    assert outcome.ok
+    assert "42" in outcome.output
 
 
 def test_run_shell_unknown_command(tmp_path):

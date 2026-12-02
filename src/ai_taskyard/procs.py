@@ -75,10 +75,11 @@ class ShellOutcome:
     duration_s: float
     timed_out: bool = False
     start_error: str = ""  # why it couldn't start, if it couldn't
+    stopped: bool = False  # stopped on request before it finished
 
     @property
     def ok(self) -> bool:
-        return self.exit_code == 0 and not self.timed_out
+        return self.exit_code == 0 and not self.timed_out and not self.stopped
 
 
 def run_shell(
@@ -86,8 +87,12 @@ def run_shell(
     cwd: Path,
     timeout_s: float,
     env: Mapping[str, str] | None = None,
+    stop: threading.Event | None = None,
 ) -> ShellOutcome:
-    """Run one of the project's own commands (like `make test`) through the system shell."""
+    """Run one of the project's own commands (like `make test`) through the system shell.
+
+    Setting `stop` ends it early, with anything it started.
+    """
     started = time.monotonic()
     chunks: list[str] = []
     size = 0
@@ -116,18 +121,29 @@ def run_shell(
         return ShellOutcome(None, "", time.monotonic() - started, start_error=str(exc))
 
     reader = start_reader(proc, keep)
-    timed_out = False
-    try:
-        proc.wait(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        kill_tree(proc)
+    deadline = started + timeout_s
+    timed_out = stopped = False
+    while True:
+        remaining = max(deadline - time.monotonic(), 0)
+        try:
+            proc.wait(timeout=min(remaining, 0.2) if stop is not None else remaining)
+            break
+        except subprocess.TimeoutExpired:
+            if stop is not None and stop.is_set():
+                stopped = True
+            elif time.monotonic() >= deadline:
+                timed_out = True
+            else:
+                continue
+            kill_tree(proc)
+            break
     reader.join(timeout=10)
     with lock:
         output = "".join(chunks)
     return ShellOutcome(
-        exit_code=None if timed_out else proc.returncode,
+        exit_code=None if timed_out or stopped else proc.returncode,
         output=output,
         duration_s=time.monotonic() - started,
         timed_out=timed_out,
+        stopped=stopped,
     )

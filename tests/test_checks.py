@@ -1,9 +1,25 @@
+import json
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
-from ai_taskyard.checks import check_plan, list_items, parse_plan, task_criteria
+from ai_taskyard.checks import (
+    check_plan,
+    close_check,
+    evidence_check,
+    judge_tests,
+    list_items,
+    parse_plan,
+    path_matches,
+    read_verdict,
+    task_criteria,
+)
+from ai_taskyard.config import Project
 from ai_taskyard.models import Task
+from ai_taskyard.procs import ShellOutcome
+from ai_taskyard.store import Baseline, Store
+from gitrepo import commit_file, git, make_repo
 
 GOOD_PLAN = """\
 # Plan for T-0001
@@ -127,3 +143,244 @@ def test_task_criteria_written_as_paragraphs():
 def test_list_items():
     text = "- one\n  wrapped\n* two\n3) three\n\nnot an item\n+ [x] four\n"
     assert list_items(text) == ["one wrapped", "two", "three", "four"]
+
+
+# --- evidence check -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path, rule, matches",
+    [
+        ("secrets/prod.txt", "secrets/", True),
+        ("app/secrets/prod.txt", "secrets/", True),  # a folder anywhere
+        ("mysecrets/prod.txt", "secrets/", False),
+        ("secrets", "secrets/", False),  # a file, not a folder
+        (".env", ".env", True),
+        ("app/.env", ".env", True),  # a name anywhere
+        ("app/.env.example", ".env", False),
+        ("deploy/prod.yml", "deploy", True),  # a bare name also covers a folder
+        ("deploy/prod.yml", "deploy/*.yml", True),
+        ("app/deploy/prod.yml", "deploy/*.yml", False),  # a slash anchors it to the root
+        ("Makefile", "/Makefile", True),
+        ("app/Makefile", "/Makefile", False),
+        ("app/Makefile", "Makefile", True),
+        ("src/a.lock", "*.lock", True),
+        (".ci/build.yml", "./.ci/", True),
+        ("src/x", "", False),
+    ],
+)
+def test_path_matches(path, rule, matches):
+    assert path_matches(path, rule) is matches
+
+
+@pytest.fixture
+def project(tmp_path):
+    repo = make_repo(tmp_path / "repo", {"README.md": "hi\n"})
+    return Project(name="app", path=repo, forbidden_paths=["secrets/"], high_risk_paths=["deploy/"])
+
+
+def base_and_head(project, files: dict[str, str]) -> tuple[str, str]:
+    base = git("rev-parse", "HEAD", cwd=project.path).strip()
+    head = base
+    for name, text in files.items():
+        (project.path / name).parent.mkdir(parents=True, exist_ok=True)
+        head = commit_file(project.path, name, text)
+    return base, head
+
+
+def test_evidence_check_passes_good_work(project):
+    base, head = base_and_head(project, {"hello.txt": "hello\n"})
+    result = evidence_check(project, base, head, "Added hello.txt.")
+    assert result.ok, result.problems
+    assert result.high_risk_paths == []
+
+
+def test_evidence_check_lists_every_problem(project):
+    key = "AKIA" + "ABCDEFGHIJKLMNOP"
+    files = {"secrets/a.txt": "x\n", "deploy/b.yml": "y\n", "c.py": f'KEY = "{key}"\n'}
+    base, head = base_and_head(project, files)
+    result = evidence_check(project, base, head, "")
+    assert result.problems == [
+        "the worker didn't write a report (.task/report.md)",
+        "it changes secrets/a.txt, which is off limits ('secrets/')",
+        "c.py line 1 looks like it contains a secret (AWS access key)",
+    ]
+    assert result.high_risk_paths == ["deploy/b.yml"]
+
+
+def test_evidence_check_without_commits(project):
+    base, head = base_and_head(project, {})
+    assert evidence_check(project, base, head, "Done.").problems == [
+        "there are no commits on the task branch"
+    ]
+
+
+# --- the verifier's verdict ---------------------------------------------------------------
+
+CRITERIA = ["Upload retries up to 3 times.", "Existing tests pass."]
+
+
+def verdict_json(result="pass", met=(True, True), **extra) -> str:
+    items = [
+        {"text": text, "met": ok, "evidence": "seen"}
+        for text, ok in zip(CRITERIA, met, strict=True)
+    ]
+    return json.dumps({"result": result, "criteria": items, "checks": [], "notes": "", **extra})
+
+
+def test_read_a_passing_verdict():
+    verdict, problem = read_verdict(verdict_json(), CRITERIA)
+    assert problem == ""
+    assert verdict.passed
+    assert verdict.failed == []
+
+
+def test_pass_with_an_unmet_criterion_is_a_fail():
+    verdict, _ = read_verdict(verdict_json("pass", met=(True, False)), CRITERIA)
+    assert not verdict.passed
+    assert verdict.failed == ["Existing tests pass."]
+
+
+def test_fail_with_every_criterion_met_is_still_a_fail():
+    verdict, _ = read_verdict(verdict_json("fail"), CRITERIA)
+    assert not verdict.passed
+
+
+def test_verdict_in_a_code_fence_is_accepted():
+    verdict, problem = read_verdict(f"```json\n{verdict_json()}\n```\n", CRITERIA)
+    assert problem == ""
+    assert verdict.passed
+
+
+def test_verdict_criteria_match_loosely():
+    text = verdict_json().replace("Upload retries up to 3 times.", "upload  RETRIES up to 3 times")
+    assert read_verdict(text, CRITERIA)[0] is not None
+
+
+ONE_CRITERION = json.dumps(
+    {"result": "pass", "criteria": [{"text": CRITERIA[0], "met": True}], "checks": []}
+)
+
+
+@pytest.mark.parametrize(
+    "text, problem",
+    [
+        ("", "the verifier didn't write .task/verdict.json"),
+        ("looks good to me", "verdict.json isn't valid JSON"),
+        ('{"result": "maybe"}', 'verdict.json needs "result": "pass" or "fail"'),
+        ('{"result": "pass", "criteria": "all"}', 'verdict.json needs "criteria": a list'),
+        (
+            '{"result": "pass", "criteria": [{"text": "x", "met": "yes"}]}',
+            'verdict.json needs "criteria": a list',
+        ),
+        (
+            ONE_CRITERION,
+            "the verdict doesn't cover every criterion (missing: Existing tests pass.)",
+        ),
+        (verdict_json(checks="none"), 'verdict.json "checks" must be a list'),
+    ],
+)
+def test_unusable_verdicts(text, problem):
+    verdict, found = read_verdict(text, CRITERIA)
+    assert verdict is None
+    assert found.startswith(problem)
+
+
+# --- tests by code ------------------------------------------------------------------------
+
+
+def outcome(exit_code=1, output="", **kwargs) -> ShellOutcome:
+    return ShellOutcome(exit_code=exit_code, output=output, duration_s=2.0, **kwargs)
+
+
+def baseline(status="failed", failing=()) -> Baseline:
+    return Baseline("app", "abc", "pytest", "now", status, failing=list(failing))
+
+
+TESTS_PROJECT = Project(name="app", path=Path("."), test_command="pytest")
+OLD = "tests/test_a.py::test_old"
+NEW = "tests/test_a.py::test_new"
+
+
+def test_tests_pass():
+    result = judge_tests(TESTS_PROJECT, outcome(0), baseline("passed"))
+    assert result.passed
+    assert result.detail == "all tests passed (2s)"
+
+
+def test_only_old_failures():
+    result = judge_tests(
+        TESTS_PROJECT, outcome(output=f"FAILED {OLD} - boom"), baseline(failing=[OLD])
+    )
+    assert result.passed
+
+
+def test_new_failures():
+    now_run = outcome(output=f"FAILED {OLD}\nFAILED {NEW}")
+    result = judge_tests(TESTS_PROJECT, now_run, baseline(failing=[OLD]))
+    assert not result.passed
+    assert result.new_failures == [NEW]
+    assert result.detail == f"1 test(s) fail that passed before: {NEW}"
+
+
+def test_failures_without_a_usable_baseline_count_as_new():
+    for old in (None, baseline("timeout")):
+        result = judge_tests(TESTS_PROJECT, outcome(output=f"FAILED {OLD}"), old)
+        assert not result.passed
+        assert "no usable baseline" in result.detail
+
+
+@pytest.mark.parametrize(
+    "now_run, detail",
+    [
+        (outcome(None, timed_out=True), "the tests didn't finish in 30 min"),
+        (outcome(None, start_error="no such command"), "couldn't start: no such command"),
+        (outcome(2, output="Segmentation fault"), "couldn't be told apart"),
+    ],
+)
+def test_tests_that_cant_be_judged_fail(now_run, detail):
+    result = judge_tests(TESTS_PROJECT, now_run, baseline("passed"))
+    assert not result.passed
+    assert detail in result.detail
+
+
+# --- close check --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def store(tmp_path):
+    with Store.create(tmp_path / "home") as opened:
+        opened.create_task(
+            title="Fix it",
+            project="app",
+            source="cli",
+            source_id=opened.new_source("cli"),
+            trust="trusted",
+            risk=None,
+        )
+        yield opened
+
+
+def test_close_check_needs_every_check_in_the_latest_round(store):
+    assert [m.what for m in close_check(store, "T-0001", open_questions=False)] == [
+        "the verifier hasn't passed the latest work",
+        "tests by code haven't passed the latest work",
+    ]
+    store.add_check("T-0001", 1, "verifier", True, "")
+    store.add_check("T-0001", 1, "tests", True, "")
+    assert close_check(store, "T-0001", open_questions=False) == []
+    store.add_check("T-0001", 2, "evidence", True, "")  # a new round starts over
+    assert len(close_check(store, "T-0001", open_questions=False)) == 2
+
+
+def test_close_check_high_risk_and_questions(store):
+    store.add_check("T-0001", 1, "verifier", True, "")
+    store.add_check("T-0001", 1, "tests", True, "")
+    store.set_risk("T-0001", "high", "test")
+    missing = close_check(store, "T-0001", open_questions=True)
+    assert [(m.what, m.back_to) for m in missing] == [
+        ("high-risk work needs your sign-off", "awaiting_signoff"),
+        ("the worker left questions open", "working"),
+    ]
+    store.add_check("T-0001", 1, "signoff", True, "")
+    assert close_check(store, "T-0001", open_questions=False) == []
