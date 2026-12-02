@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,7 @@ import pytest
 from ai_taskyard.models import Task
 from ai_taskyard.store import (
     WORKSPACE_DIRS,
+    Baseline,
     InvalidMove,
     Store,
     TaskNotFound,
@@ -61,7 +63,7 @@ def test_open_rejects_other_schema_version(tmp_path):
     db.execute("UPDATE meta SET value = '99' WHERE key = 'schema_version'")
     db.commit()
     db.close()
-    with pytest.raises(WorkspaceError, match="different version"):
+    with pytest.raises(WorkspaceError, match="newer version"):
         Store.open(home)
 
 
@@ -164,3 +166,86 @@ def test_workspace_path_kept(tmp_path):
     with Store.create(tmp_path / "home") as s:
         assert s.workspace == Path(tmp_path / "home")
         assert s.task_file("T-0001") == tmp_path / "home" / "tasks" / "T-0001" / "task.md"
+
+
+def test_upgrades_a_version_1_workspace(tmp_path):
+    """A state.db from M1 (schema version 1) is upgraded in place, keeping its tasks."""
+    from ai_taskyard.store import _SCHEMA
+
+    home = tmp_path / "home"
+    home.mkdir()
+    db = sqlite3.connect(home / "state.db")
+    db.executescript(_SCHEMA)
+    db.execute("INSERT INTO meta (key, value) VALUES ('schema_version', '1')")
+    db.execute(
+        "INSERT INTO sources VALUES (1, 'S-0001', 'cli', '', '', 'done', '2026-12-01T10:00:00')"
+    )
+    db.execute(
+        "INSERT INTO tasks VALUES (1, 'T-0001', 'Old task', 'app', 'cli', 'S-0001', 'trusted',"
+        " NULL, 'normal', 'queued', '2026-12-01T10:00:00', '2026-12-01T10:00:00')"
+    )
+    db.commit()
+    db.close()
+    with Store.open(home) as store:
+        assert store.get_task("T-0001").title == "Old task"
+        assert store.bump_preflight_tries("T-0001") == 1
+        assert store.usage_on(date(2026, 12, 1)).runs == 0
+    raw = sqlite3.connect(home / "state.db")
+    assert raw.execute("SELECT value FROM meta").fetchone()[0] == "2"
+    raw.close()
+
+
+def test_not_a_taskyard_database(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "state.db").write_bytes(b"")
+    with pytest.raises(WorkspaceError, match="not an AI Taskyard database"):
+        Store.open(home)
+
+
+def test_preflight_tries(store):
+    task = add(store)
+    assert store.bump_preflight_tries(task.id) == 1
+    assert store.bump_preflight_tries(task.id) == 2
+    store.reset_preflight_tries(task.id)
+    assert store.bump_preflight_tries(task.id) == 1
+    with pytest.raises(TaskNotFound):
+        store.bump_preflight_tries("T-9999")
+
+
+def test_runs_and_usage(store):
+    task = add(store)
+    day = datetime(2026, 12, 2, 9, 0).astimezone()
+    for minutes, cost in ((10, 0.5), (20, None)):
+        store.record_run(
+            task_id=task.id,
+            role="worker",
+            runner="standard",
+            started=day,
+            duration_s=minutes * 60,
+            exit_code=0,
+            failure_kind=None,
+            cost=cost,
+        )
+    usage = store.usage_on(date(2026, 12, 2))
+    assert (usage.runs, usage.runtime_s, usage.cost) == (2, 1800.0, 0.5)
+    assert store.usage_on(date(2026, 12, 3)).runs == 0
+
+
+def test_baselines(store):
+    assert store.get_baseline("app", "abc", "make test") is None
+    baseline = Baseline(
+        project="app",
+        commit_sha="abc",
+        test_command="make test",
+        ran_at="2026-12-02T09:00:00+05:30",
+        status="failed",
+        exit_code=1,
+        failing=["tests/test_a.py::test_one"],
+        duration_s=12.5,
+        output_tail="1 failed",
+    )
+    store.save_baseline(baseline)
+    assert store.get_baseline("app", "abc", "make test") == baseline
+    assert store.get_baseline("app", "abc", "pytest") is None  # a changed command reruns
+    assert store.get_baseline("app", "def", "make test") is None  # so does a new commit

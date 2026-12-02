@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from pathlib import Path
 
 from ai_taskyard.models import (
@@ -17,7 +18,7 @@ from ai_taskyard.models import (
     format_task_id,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Folders inside the workspace (SPEC.md 9.2).
 WORKSPACE_DIRS = ("inbox", "inbox/processed", "tasks", "worktrees", "knowledge", "daily")
@@ -63,6 +64,37 @@ CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state);
 CREATE INDEX IF NOT EXISTS events_task ON events(task_id);
 """
 
+# Changes since version 1. Each step runs once, in order, when a workspace is opened.
+_MIGRATIONS: dict[int, list[str]] = {
+    2: [
+        """CREATE TABLE IF NOT EXISTS runs (
+            seq          INTEGER PRIMARY KEY,
+            task_id      TEXT REFERENCES tasks(id),
+            role         TEXT NOT NULL,
+            runner       TEXT NOT NULL,
+            started      TEXT NOT NULL,
+            duration_s   REAL NOT NULL DEFAULT 0,
+            exit_code    INTEGER,
+            failure_kind TEXT,
+            cost         REAL
+        )""",
+        "CREATE INDEX IF NOT EXISTS runs_started ON runs(started)",
+        """CREATE TABLE IF NOT EXISTS baselines (
+            project      TEXT NOT NULL,
+            commit_sha   TEXT NOT NULL,
+            test_command TEXT NOT NULL,
+            ran_at       TEXT NOT NULL,
+            status       TEXT NOT NULL,
+            exit_code    INTEGER,
+            failing      TEXT NOT NULL DEFAULT '[]',
+            duration_s   REAL NOT NULL DEFAULT 0,
+            output_tail  TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (project, commit_sha, test_command)
+        )""",
+        "ALTER TABLE tasks ADD COLUMN preflight_tries INTEGER NOT NULL DEFAULT 0",
+    ],
+}
+
 
 class WorkspaceError(Exception):
     """The workspace is missing or can't be used."""
@@ -107,6 +139,30 @@ class Event:
 
 
 @dataclass
+class Baseline:
+    """The project's tests, run on the base branch before any change (SPEC.md 6.3)."""
+
+    project: str
+    commit_sha: str
+    test_command: str
+    ran_at: str
+    status: str  # passed | failed | unknown_failures | timeout | error
+    exit_code: int | None = None
+    failing: list[str] = field(default_factory=list)  # names of tests that already fail
+    duration_s: float = 0.0
+    output_tail: str = ""
+
+
+@dataclass
+class Usage:
+    """AI runs on one day, for the daily limits."""
+
+    runs: int
+    runtime_s: float
+    cost: float
+
+
+@dataclass
 class Source:
     id: str
     adapter: str
@@ -143,10 +199,8 @@ class Store:
             (workspace / name).mkdir(parents=True, exist_ok=True)
         store = cls(workspace, _connect(cls.db_path(workspace)))
         store._db.executescript(_SCHEMA)
-        store._db.execute(
-            "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
-            (str(SCHEMA_VERSION),),
-        )
+        store._db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1')")
+        store._upgrade()
         return store
 
     @classmethod
@@ -158,11 +212,34 @@ class Store:
                 f"No AI Taskyard workspace at {workspace}. Run `ai-taskyard init` first."
             )
         store = cls(workspace, _connect(db_file))
-        row = store._db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-        if row is None or int(row[0]) != SCHEMA_VERSION:
+        try:
+            store._upgrade()
+        except WorkspaceError:
             store.close()
-            raise WorkspaceError(f"{db_file} was made by a different version of AI Taskyard.")
+            raise
         return store
+
+    def _upgrade(self) -> None:
+        """Bring an older state.db up to date. Refuse one made by a newer AI Taskyard."""
+        db_file = self.db_path(self.workspace)
+        try:
+            row = self._db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        except sqlite3.DatabaseError:
+            row = None
+        version = int(row[0]) if row else 0
+        if version < 1:
+            raise WorkspaceError(f"{db_file} is not an AI Taskyard database.")
+        if version > SCHEMA_VERSION:
+            raise WorkspaceError(
+                f"{db_file} was made by a newer version of AI Taskyard. Update AI Taskyard."
+            )
+        for step in range(version + 1, SCHEMA_VERSION + 1):
+            with self._transaction():
+                for statement in _MIGRATIONS[step]:
+                    self._db.execute(statement)
+                self._db.execute(
+                    "UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(step),)
+                )
 
     def close(self) -> None:
         self._db.close()
@@ -343,6 +420,97 @@ class Store:
             (task_id.upper(),),
         ).fetchall()
         return [Event(*row) for row in rows]
+
+    # --- preflight tries ---------------------------------------------------------------------
+
+    def bump_preflight_tries(self, task_id: str) -> int:
+        """Count one more preflight that had to wait (e.g. a runner not answering)."""
+        with self._transaction():
+            self._db.execute(
+                "UPDATE tasks SET preflight_tries = preflight_tries + 1 WHERE id = ?", (task_id,)
+            )
+            row = self._db.execute(
+                "SELECT preflight_tries FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+        if row is None:
+            raise TaskNotFound(task_id)
+        return int(row[0])
+
+    def reset_preflight_tries(self, task_id: str) -> None:
+        with self._transaction():
+            self._db.execute("UPDATE tasks SET preflight_tries = 0 WHERE id = ?", (task_id,))
+
+    # --- AI runs and usage ------------------------------------------------------------------
+
+    def record_run(
+        self,
+        *,
+        task_id: str | None,
+        role: str,
+        runner: str,
+        started: datetime,
+        duration_s: float,
+        exit_code: int | None,
+        failure_kind: str | None,
+        cost: float | None,
+    ) -> None:
+        with self._transaction():
+            self._db.execute(
+                "INSERT INTO runs (task_id, role, runner, started, duration_s, exit_code,"
+                " failure_kind, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    task_id,
+                    role,
+                    runner,
+                    started.isoformat(timespec="seconds"),
+                    duration_s,
+                    exit_code,
+                    failure_kind,
+                    cost,
+                ),
+            )
+
+    def usage_on(self, day: date) -> Usage:
+        row = self._db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(duration_s), 0), COALESCE(SUM(cost), 0) FROM runs"
+            " WHERE substr(started, 1, 10) = ?",
+            (day.isoformat(),),
+        ).fetchone()
+        return Usage(runs=int(row[0]), runtime_s=float(row[1]), cost=float(row[2]))
+
+    # --- baselines --------------------------------------------------------------------------
+
+    def get_baseline(self, project: str, commit_sha: str, test_command: str) -> Baseline | None:
+        row = self._db.execute(
+            "SELECT project, commit_sha, test_command, ran_at, status, exit_code, failing,"
+            " duration_s, output_tail FROM baselines"
+            " WHERE project = ? AND commit_sha = ? AND test_command = ?",
+            (project, commit_sha, test_command),
+        ).fetchone()
+        if row is None:
+            return None
+        values = list(row)
+        values[6] = json.loads(values[6])
+        return Baseline(*values)
+
+    def save_baseline(self, baseline: Baseline) -> None:
+        with self._transaction():
+            self._db.execute(
+                "INSERT OR REPLACE INTO baselines (project, commit_sha, test_command, ran_at,"
+                " status, exit_code, failing, duration_s, output_tail)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    baseline.project,
+                    baseline.commit_sha,
+                    baseline.test_command,
+                    baseline.ran_at,
+                    baseline.status,
+                    baseline.exit_code,
+                    json.dumps(baseline.failing),
+                    baseline.duration_s,
+                    baseline.output_tail,
+                ),
+            )
 
     # --- internals --------------------------------------------------------------------------
 
