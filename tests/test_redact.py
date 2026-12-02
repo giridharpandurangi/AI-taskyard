@@ -1,0 +1,65 @@
+import pytest
+
+from ai_taskyard.redact import REDACTED, find_secrets, redact
+
+# Built from pieces so this file doesn't look like it holds real secrets.
+AWS = "AKIA" + "ABCDEFGHIJKLMNOP"
+GITHUB = "ghp_" + "a" * 36
+SLACK = "xoxb-" + "1234567890-abcdef"
+API = "sk-" + "proj-" + "A1b2C3d4E5f6G7h8I9j0K"
+GOOGLE = "AIza" + "B" * 35
+JWT = "eyJ" + "hbGciOiJIUzI1" + ".eyJ" + "zdWIiOiIxMjM0" + ".abcdefghijkl"
+KEY_BLOCK = "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEow\nAAAA\n-----END RSA " + "PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize(
+    "text, kind",
+    [
+        (f"key = {AWS}", "AWS access key"),
+        (f"token: {GITHUB}", "GitHub token"),
+        (SLACK, "Slack token"),
+        (f"OPENAI={API}", "API key (sk-...)"),
+        (GOOGLE, "Google API key"),
+        (f"Authorization: Bearer {JWT}", "JSON web token"),
+        (KEY_BLOCK, "private key"),
+        ('password = "hunter2hunter2"', "password or token in quotes"),
+        ("'api_key': 'abcdefgh12345'", "password or token in quotes"),
+    ],
+)
+def test_finds_secrets(text, kind):
+    assert kind in find_secrets(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'password = os.environ["DB_PASSWORD"]',  # read from the environment: fine
+        'token = "${TOKEN}"',  # a placeholder
+        'password = "<your password>"',
+        'secret = "short"',  # too short to be a real one
+        "The worker fixed the password reset page.",
+        "sk-learn is a library",
+    ],
+)
+def test_leaves_ordinary_text_alone(text):
+    assert find_secrets(text) == []
+    assert redact(text) == text
+
+
+def test_redact_hides_the_value_but_keeps_the_label():
+    assert redact('password = "hunter2hunter2"') == f'password = "{REDACTED}"'
+    assert redact(f"export KEY={AWS} # prod") == f"export KEY={REDACTED} # prod"
+
+
+def test_redact_hides_a_whole_private_key():
+    text = f"before\n{KEY_BLOCK}\nafter"
+    assert redact(text) == f"before\n{REDACTED}\nafter"
+
+
+def test_redact_hides_a_cut_off_private_key_to_the_end():
+    text = "log line\n-----BEGIN " + "PRIVATE KEY-----\nMIIEow\nAAAA"
+    assert redact(text) == f"log line\n{REDACTED}"
+
+
+def test_each_kind_is_named_once():
+    assert find_secrets(f"{AWS} and {AWS}") == ["AWS access key"]
