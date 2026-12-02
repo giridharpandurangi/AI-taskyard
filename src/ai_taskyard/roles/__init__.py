@@ -42,21 +42,46 @@ def read_task_file(store: Store, task_id: str, name: str) -> str:
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
+DIFF_LIMIT = 20_000  # characters of a diff in a prompt
+TEXT_LIMIT = 8_000  # characters of any other file in a prompt (the end is kept: the latest)
+
+
+def block(label: str, text: str) -> list[str]:
+    """Other people's text for a prompt, between BEGIN and END marker lines."""
+    return [f"----- BEGIN {label} -----", quoted(text), f"----- END {label} -----", ""]
+
+
+def file_block(label: str, task_id: str, path: Path, whole: bool = False) -> list[str]:
+    """A task file for a prompt, secrets hidden; nothing if it's missing or empty."""
+    if not path.is_file():
+        return []
+    text = printable(redact(path.read_text(encoding="utf-8", errors="replace"))).strip()
+    if not text:
+        return []
+    if not whole and len(text) > TEXT_LIMIT:
+        text = "[... the start is left out ...]\n" + text[-TEXT_LIMIT:]
+    return block(f"{label} {task_id}", text)
+
+
 def quoted(text: str) -> str:
     """Other people's text for a prompt, unable to fake the end of its BEGIN/END block."""
     text = text.replace("----- END", "- - - END").replace("----- BEGIN", "- - - BEGIN")
     return text.rstrip().lstrip("\r\n")  # keep the first line's indent (a diff stat has one)
 
 
-def finish_run(store: Store, run: ActiveRun, ended_as: str | None = None) -> tuple[RunResult, Path]:
+def finish_run(
+    store: Store, run: ActiveRun, ended_as: str | None = None, job: bool = True
+) -> tuple[RunResult, Path]:
     """Wait for the run's result, record it, and save its output. Returns the result and log.
-    `ended_as` is recorded as the run's kind if it ended without a failure."""
+    `ended_as` is recorded as the run's kind if it ended without a failure. `job`: the run was
+    recorded as the task's job (in state.db's jobs table), which now ends."""
     result = run.handle.result()
     if run.stop_reason and result.failure_kind == FailureKind.STOPPED:
         result = dataclasses.replace(result, failure_kind=run.stop_reason)
     elif ended_as and result.ok:
         result = dataclasses.replace(result, failure_kind=ended_as)
-    store.end_job(run.task_id)
+    if job:
+        store.end_job(run.task_id)
     log = _record(
         store, run.task_id, run.role, run.runner_name, run.started, result, run.stop_detail
     )

@@ -18,10 +18,12 @@ from pathlib import Path
 
 from ai_taskyard.baseline import cached_baseline, describe
 from ai_taskyard.config import Config, Project
+from ai_taskyard.knowledge import facts_for_task
 from ai_taskyard.prompts import render
 from ai_taskyard.redact import printable, redact
 from ai_taskyard.roles import (
     ActiveRun,
+    block,
     describe_failure,
     finish_run,
     quoted,
@@ -88,7 +90,9 @@ def _append(path: Path, heading: str, text: str) -> None:
         out.write(f"## {heading}, {now():%Y-%m-%d %H:%M}\n\n{text.strip()}\n\n")
 
 
-def build_prompt(store: Store, project: Project, task_id: str, work: TaskWork) -> str:
+def build_prompt(
+    store: Store, project: Project, task_id: str, work: TaskWork, facts_limit: int
+) -> str:
     task = read_task(store, task_id)
     where = "the work this task builds on" if store.start_commit(task_id) else None
     baseline = describe(cached_baseline(store, project, work.base_commit), project, where)
@@ -103,6 +107,21 @@ def build_prompt(store: Store, project: Project, task_id: str, work: TaskWork) -
         plan=quoted(read_task_file(store, task_id, "plan.md")),
         baseline="\n".join(baseline),
         notes=quoted(notes) if notes else "None. This is a fresh start.",
+        facts=facts_text(store, task_id, facts_limit),
+    )
+
+
+def facts_text(store: Store, task_id: str, limit: int) -> str:
+    """The knowledge-base facts for the worker's prompt (SPEC.md 6.5)."""
+    found = facts_for_task(store, task_id, limit)
+    if not found.facts:
+        return "None found for this task."
+    return "\n".join(
+        [
+            *block("FACTS", found.block()),
+            "Confirmed facts were checked. An unconfirmed draft may be wrong: check it before "
+            "relying on it.",
+        ]
     )
 
 
@@ -122,7 +141,7 @@ def start_worker(store: Store, config: Config, setup: RunnerSetup, task_id: str)
     folder = work.worktree / TASK_FOLDER
     for name in WORKER_FILES:  # an earlier attempt's files are already in the task folder
         (folder / name).unlink(missing_ok=True)
-    prompt = build_prompt(store, project, task_id, work)
+    prompt = build_prompt(store, project, task_id, work, config.limits.facts_per_lookup)
     request = RunRequest(
         role="worker",
         prompt=prompt,

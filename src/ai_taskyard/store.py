@@ -956,15 +956,20 @@ class Store:
 
     # --- the librarian's queue and fact ids (SPEC.md 6.9) -------------------------------------
 
-    def tasks_to_learn_from(self) -> list[tuple[str, int]]:
+    def tasks_to_learn_from(self, never_started: Iterable[str] = ()) -> list[tuple[str, int]]:
         """Tasks that ended (done, failed or needs_you) after worker or verifier runs the
-        librarian hasn't looked at yet, with the last of those runs."""
+        librarian hasn't looked at yet, with the last of those runs. Runs that failed in one of
+        the `never_started` ways did no work, so they don't count."""
+        skip = tuple(never_started)
+        marks = ",".join("?" * len(skip))
+        worked = f" AND (r.failure_kind IS NULL OR r.failure_kind NOT IN ({marks}))" if skip else ""
         rows = self._db.execute(
             "SELECT r.task_id, MAX(r.seq) FROM runs r JOIN tasks t ON t.id = r.task_id"
             " WHERE r.role IN ('worker', 'verifier') AND t.state IN ('done', 'failed', 'needs_you')"
-            " GROUP BY r.task_id HAVING MAX(r.seq) > COALESCE("
+            f"{worked} GROUP BY r.task_id HAVING MAX(r.seq) > COALESCE("
             "(SELECT MAX(l.through_run) FROM learning l WHERE l.task_id = r.task_id), 0)"
-            " ORDER BY MIN(t.seq)"
+            " ORDER BY MIN(t.seq)",
+            skip,
         ).fetchall()
         return [(str(row[0]), int(row[1])) for row in rows]
 

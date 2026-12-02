@@ -24,6 +24,10 @@ $what
 $plan
 ----- END PLAN -----
 
+## Facts from earlier tasks
+
+$facts
+
 ## Tests before your change
 
 $baseline

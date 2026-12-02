@@ -28,13 +28,18 @@ RETRY = "retry"
 PAUSE_RUNNER = "pause_runner"
 NEEDS_YOU = "needs_you"
 
-# Runs that don't use up a worker attempt: the tool never got to work on the task, or the
-# worker stopped to ask questions.
-NOT_AN_ATTEMPT = (
+# Runs where the tool never got to work on the task.
+NEVER_STARTED = (
     FailureKind.RATE_LIMIT,
     FailureKind.AUTH,
     FailureKind.STARTUP,
     FailureKind.MISSING,
+)
+
+# Runs that don't use up a worker attempt: the tool never got to work on the task, or the
+# worker stopped to ask questions.
+NOT_AN_ATTEMPT = (
+    *NEVER_STARTED,
     FailureKind.QUESTIONS,  # it stopped to ask; the answer restarts it (SPEC.md 6.5)
 )
 

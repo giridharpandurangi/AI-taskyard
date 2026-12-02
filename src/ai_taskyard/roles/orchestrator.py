@@ -33,10 +33,20 @@ from ai_taskyard.decisions import (
     Group,
 )
 from ai_taskyard.failures import NOT_AN_ATTEMPT
+from ai_taskyard.knowledge import facts_for_task
 from ai_taskyard.models import TaskFileError, split_front_matter
 from ai_taskyard.prompts import render
 from ai_taskyard.redact import printable, redact
-from ai_taskyard.roles import ActiveRun, describe_failure, quoted, read_task, write_log
+from ai_taskyard.roles import (
+    DIFF_LIMIT,
+    ActiveRun,
+    block,
+    describe_failure,
+    file_block,
+    quoted,
+    read_task,
+    write_log,
+)
 from ai_taskyard.runners import RunnerConfigError, RunnerSetup
 from ai_taskyard.runners.base import FailureKind, RunRequest, RunResult
 from ai_taskyard.store import Store, now
@@ -52,8 +62,6 @@ from ai_taskyard.worktrees import (
 )
 
 DECISIONS_FOLDER = "decisions"
-DIFF_LIMIT = 20_000  # characters of each task's diff in the prompt
-TEXT_LIMIT = 8_000  # characters of each other file (the end is kept: the latest part)
 
 
 @dataclass
@@ -201,6 +209,9 @@ low, normal or high
 ## Steps
 1. One step per item.
 
+## Facts
+- F-0007: why it matters here.
+
 ## Risks
 What could go wrong, and how to avoid it.
 
@@ -218,6 +229,8 @@ Done when:
   break production, security or data. A low-risk plan is short: the goal, "done when" items and
   a few steps. A high-risk plan must have the Risks section, and the owner signs the work off
   before it's done. Each item says whether you may set the level or only raise it.
+- **Facts:** the facts from earlier tasks (listed with an item) that matter for this task, by
+  id. Leave the section out if none do.
 - **Child tasks:** leave this section out unless the task is too big for one worker run (most
   aren't). Child tasks run one after another, each building on the work before it, and each is
   checked on its own. Give each a `### Title`, what to do, then a "Done when:" line and its list.
@@ -287,15 +300,18 @@ def _item(
         lines += _failure_item(store, config, setup, group)
     else:
         lines += _running_item(group)
-    lines += ["", *_block(f"TASK {task_id}", _task_text(store, task_id))]
+    lines += ["", *block(f"TASK {task_id}", _task_text(store, task_id))]
+    found = facts_for_task(store, task_id, config.limits.facts_per_lookup)
+    if found.facts:
+        lines += block(f"FACTS FROM EARLIER TASKS {task_id}", found.block())
     if mode != MODE_PLAN or PLAN_FIX in group.kinds:
         label = "PLAN YOU WROTE" if mode == MODE_PLAN else "PLAN"
-        lines += _file_block(label, task_id, folder / "plan.md", whole=True)
-    lines += _file_block("QUESTIONS AND ANSWERS SO FAR", task_id, folder / "questions.md")
+        lines += file_block(label, task_id, folder / "plan.md", whole=True)
+    lines += file_block("QUESTIONS AND ANSWERS SO FAR", task_id, folder / "questions.md")
     if mode in (MODE_QUESTION, MODE_FAILURE):
-        lines += _file_block("NOTES FOR THE WORKER (newest last)", task_id, folder / "notes.md")
+        lines += file_block("NOTES FOR THE WORKER (newest last)", task_id, folder / "notes.md")
     if mode == MODE_FAILURE:
-        lines += _file_block("THE WORKER'S REPORT", task_id, folder / "report.md")
+        lines += file_block("THE WORKER'S REPORT", task_id, folder / "report.md")
     lines += _work_so_far(store, project, task_id, live=mode == MODE_RUNNING)
     return "\n".join(lines).rstrip() + "\n"
 
@@ -357,7 +373,7 @@ def _question_item(group: Group) -> list[str]:
         "worker restarts with them. If only the owner can decide, choose `ask_you` and write "
         "the questions for the owner as the text, short and clear.",
         "",
-        *_block(f"WORKER'S QUESTIONS {group.task_id}", "\n\n".join(group.details())),
+        *block(f"WORKER'S QUESTIONS {group.task_id}", "\n\n".join(group.details())),
     ]
 
 
@@ -440,7 +456,7 @@ def _work_so_far(store: Store, project: Project, task_id: str, live: bool) -> li
             first = store.get_work(store.children(row.parent_id)[0].id)
             if first is not None:
                 text = diff_text(project.path, first.base_commit, start, DIFF_LIMIT)
-                lines += _block(f"WORK OF THE CHILD TASKS BEFORE IT {task_id}", text)
+                lines += block(f"WORK OF THE CHILD TASKS BEFORE IT {task_id}", text)
         return lines
     if live and work.worktree.is_dir():
         diff = worktree_diff(work.worktree, work.base_commit, DIFF_LIMIT)
@@ -449,21 +465,6 @@ def _work_so_far(store: Store, project: Project, task_id: str, live: bool) -> li
         head = branch_commit(project.path, work.branch) or work.base_commit
         diff = diff_text(project.path, work.base_commit, head, DIFF_LIMIT)
         progress = store.task_dir(task_id) / "progress.md"
-    lines += _file_block("THE WORKER'S PROGRESS NOTES", task_id, progress)
-    lines += _block(f"CHANGE SO FAR on {work.branch} {task_id}", diff.strip() or "(nothing yet)")
+    lines += file_block("THE WORKER'S PROGRESS NOTES", task_id, progress)
+    lines += block(f"CHANGE SO FAR on {work.branch} {task_id}", diff.strip() or "(nothing yet)")
     return lines
-
-
-def _file_block(label: str, task_id: str, path: Path, whole: bool = False) -> list[str]:
-    if not path.is_file():
-        return []
-    text = printable(redact(path.read_text(encoding="utf-8", errors="replace"))).strip()
-    if not text:
-        return []
-    if not whole and len(text) > TEXT_LIMIT:
-        text = "[... the start is left out ...]\n" + text[-TEXT_LIMIT:]
-    return _block(f"{label} {task_id}", text)
-
-
-def _block(label: str, text: str) -> list[str]:
-    return [f"----- BEGIN {label} -----", quoted(text), f"----- END {label} -----", ""]

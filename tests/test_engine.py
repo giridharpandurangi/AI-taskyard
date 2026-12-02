@@ -125,6 +125,12 @@ def verdict(result: str = "pass", met: bool = True, raw: str | None = None):
     return FakeReply(output="checked it", action=act)
 
 
+# The librarian's answer when a test doesn't care what it learns (SPEC.md 6.9).
+NOTHING_LEARNED = FakeReply(
+    output="nothing worth keeping", files={".task/facts.json": '{"facts": []}'}
+)
+
+
 def setup(
     worker_replies=(),
     verifier_replies=(),
@@ -135,7 +141,8 @@ def setup(
     orchestrator_default=None,
 ):
     """Fake runners for every role. The orchestrator ("lead-tool") answers every item in its
-    prompt with a sensible default (tests/orchestration.py) unless given replies."""
+    prompt with a sensible default (tests/orchestration.py) unless given replies; the librarian
+    ("librarian-tool") learns nothing."""
     timing = {"clock": clock, "sleep": clock.sleep} if clock else {}
     worker = FakeRunner(
         "worker-tool",
@@ -151,11 +158,18 @@ def setup(
         default=orchestrator_default if orchestrator_default is not None else decide(),
         **timing,
     )
+    librarian = FakeRunner("librarian-tool", default=NOTHING_LEARNED, **timing)
     roles = {role: "worker-tool" for role in REQUIRED_ROLES}
     roles["verifier"] = "verifier-tool"
     roles["orchestrator"] = "lead-tool"
+    roles["librarian"] = "librarian-tool"
     runner_setup = RunnerSetup(
-        runners={"worker-tool": worker, "verifier-tool": verifier, "lead-tool": lead},
+        runners={
+            "worker-tool": worker,
+            "verifier-tool": verifier,
+            "lead-tool": lead,
+            "librarian-tool": librarian,
+        },
         roles=roles,
     )
     return runner_setup, worker, verifier
@@ -252,6 +266,7 @@ def test_a_task_goes_all_the_way_to_done(home, repo):
         "0001-orchestrator.log",
         "0002-worker.log",
         "0003-verifier.log",
+        "0004-librarian.log",  # it learns from every task that ends (SPEC.md 6.9)
     ]
     with Store.open(home) as store:
         assert [(c.kind, c.passed) for c in store.checks_for(task_id)] == [

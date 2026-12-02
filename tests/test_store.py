@@ -441,6 +441,16 @@ def test_the_librarians_queue(store):
     assert again == waiting and through > before
 
 
+def test_runs_that_never_started_arent_learned_from(store):
+    task_id = add(store).id
+    record(store, task_id, failure_kind="auth")
+    set_state(store, task_id, "needs_you")
+    assert store.tasks_to_learn_from(never_started=("auth", "rate_limit")) == []
+    assert [t for t, _ in store.tasks_to_learn_from()] == [task_id]
+    record(store, task_id, failure_kind="crash")  # it got going, then failed
+    assert [t for t, _ in store.tasks_to_learn_from(("auth",))] == [task_id]
+
+
 def test_fact_numbers_never_repeat(store):
     assert store.next_fact_number() == 1
     assert store.next_fact_number(at_least=7) == 8
