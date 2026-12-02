@@ -98,3 +98,117 @@ def temporary_worktree(repo: Path, commit: str, parent: Path, label: str) -> Ite
     finally:
         with contextlib.suppress(WorktreeError):
             remove(repo, path)
+
+
+# --- task worktrees and branches ---------------------------------------------------------------
+
+TASK_FOLDER = ".task"  # inside a worktree: AI Taskyard's files, ignored by git
+
+
+def add_on_new_branch(repo: Path, path: Path, branch: str, commit: str) -> None:
+    """Create a worktree at `path` on a new branch that starts at `commit`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    result = git(["worktree", "add", "-b", branch, str(path), commit], cwd=repo, timeout_s=600)
+    if not result.ok:
+        raise WorktreeError(f"couldn't create a worktree at {path}: {result.stderr.strip()}")
+
+
+def add_on_branch(repo: Path, path: Path, branch: str) -> None:
+    """Create a worktree at `path` on an existing branch."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    result = git(["worktree", "add", str(path), branch], cwd=repo, timeout_s=600)
+    if not result.ok:
+        raise WorktreeError(f"couldn't create a worktree at {path}: {result.stderr.strip()}")
+
+
+def worktree_branch(repo: Path, path: Path) -> str | None:
+    """The branch checked out in the worktree at `path`, if git knows that worktree."""
+    result = git(["worktree", "list", "--porcelain"], cwd=repo)
+    if not result.ok:
+        return None
+    current: Path | None = None
+    for line in result.stdout.splitlines():
+        if line.startswith("worktree "):
+            current = Path(line[len("worktree ") :])
+        elif line.startswith("branch ") and current is not None and _same(current, path):
+            return line[len("branch ") :].removeprefix("refs/heads/")
+    return None
+
+
+def delete_branch(repo: Path, branch: str) -> None:
+    result = git(["branch", "-D", branch], cwd=repo)
+    if not result.ok and branch_exists(repo, branch):
+        raise WorktreeError(f"couldn't delete branch {branch}: {result.stderr.strip()}")
+
+
+def prepare_task_folder(worktree: Path) -> Path:
+    """The `.task/` folder in a worktree, with a .gitignore so git never sees it."""
+    folder = worktree / TASK_FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / ".gitignore").write_text("*\n", encoding="utf-8", newline="\n")
+    return folder
+
+
+# --- what changed on a branch ------------------------------------------------------------------
+
+
+@dataclass
+class AddedLine:
+    path: str
+    line: int
+    text: str
+
+
+def commit_count(repo: Path, base: str, head: str) -> int:
+    result = git(["rev-list", "--count", f"{base}..{head}"], cwd=repo)
+    return int(result.stdout.strip()) if result.ok and result.stdout.strip().isdigit() else 0
+
+
+def changed_files(repo: Path, base: str, head: str) -> list[str]:
+    """Every path added, changed or deleted between two commits (renames as delete + add)."""
+    result = git(["diff", "--name-only", "--no-renames", "-z", base, head], cwd=repo)
+    if not result.ok:
+        raise WorktreeError(f"couldn't list the changed files: {result.stderr.strip()}")
+    return [name for name in result.stdout.split("\0") if name]
+
+
+def added_lines(repo: Path, base: str, head: str) -> list[AddedLine]:
+    """The lines added between two commits, with their file and line number."""
+    result = git(
+        ["diff", "--no-renames", "--no-color", "--no-ext-diff", "-U0", base, head],
+        cwd=repo,
+        timeout_s=600,
+    )
+    if not result.ok:
+        raise WorktreeError(f"couldn't read the diff: {result.stderr.strip()}")
+    found: list[AddedLine] = []
+    path, number = "", 0
+    for line in result.stdout.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:]
+            path = target[2:] if target.startswith("b/") else ""
+        elif line.startswith("@@"):
+            # @@ -a,b +c,d @@: added lines start at line c
+            plus = line.split("+", 1)[1].split(" ", 1)[0]
+            number = int(plus.split(",", 1)[0] or 0)
+        elif line.startswith("+") and path:
+            found.append(AddedLine(path, number, line[1:]))
+            number += 1
+    return found
+
+
+def diff_text(repo: Path, base: str, head: str, limit: int = 60_000) -> str:
+    """A summary and the full diff between two commits, cut to `limit` characters."""
+    stat = git(["diff", "--stat", "--no-color", base, head], cwd=repo)
+    full = git(["diff", "--no-color", "--no-ext-diff", base, head], cwd=repo, timeout_s=600)
+    text = stat.stdout.rstrip() + "\n\n" + full.stdout
+    if len(text) > limit:
+        text = text[:limit] + f"\n\n[... diff cut here: {len(text) - limit} more characters ...]"
+    return text
+
+
+def _same(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return os.path.normcase(str(a)) == os.path.normcase(str(b))

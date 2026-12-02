@@ -6,11 +6,13 @@ import pytest
 
 from ai_taskyard.models import Task
 from ai_taskyard.store import (
+    SCHEMA_VERSION,
     WORKSPACE_DIRS,
     Baseline,
     InvalidMove,
     Store,
     TaskNotFound,
+    TaskWork,
     WorkspaceError,
 )
 
@@ -191,7 +193,7 @@ def test_upgrades_a_version_1_workspace(tmp_path):
         assert store.bump_preflight_tries("T-0001") == 1
         assert store.usage_on(date(2026, 12, 1)).runs == 0
     raw = sqlite3.connect(home / "state.db")
-    assert raw.execute("SELECT value FROM meta").fetchone()[0] == "2"
+    assert raw.execute("SELECT value FROM meta").fetchone()[0] == str(SCHEMA_VERSION)
     raw.close()
 
 
@@ -249,3 +251,62 @@ def test_baselines(store):
     assert store.get_baseline("app", "abc", "make test") == baseline
     assert store.get_baseline("app", "abc", "pytest") is None  # a changed command reruns
     assert store.get_baseline("app", "def", "make test") is None  # so does a new commit
+
+
+def test_task_work(store, tmp_path):
+    task = add(store)
+    assert store.get_work(task.id) is None
+    work = TaskWork(task.id, "example-app", "abc123", "ai-taskyard/T-0001", tmp_path / "wt", "now")
+    store.save_work(work)
+    assert store.get_work(task.id) == work
+    store.delete_work(task.id)
+    assert store.get_work(task.id) is None
+
+
+def test_checks_by_round(store):
+    task = add(store)
+    assert store.latest_round(task.id) == 0
+    store.add_check(task.id, 1, "evidence", True, "ok")
+    store.add_check(task.id, 1, "verifier", False, "criterion 2 not met")
+    store.add_check(task.id, 2, "evidence", True, "ok")
+    assert store.latest_round(task.id) == 2
+    assert [(c.kind, c.passed) for c in store.checks_for(task.id, 1)] == [
+        ("evidence", True),
+        ("verifier", False),
+    ]
+    assert len(store.checks_for(task.id)) == 3
+
+
+def test_jobs(store):
+    task = add(store)
+    store.start_job(task.id, "worker")
+    assert [(t, k) for t, k, _ in store.jobs()] == [(task.id, "worker")]
+    store.end_job(task.id)
+    assert store.jobs() == []
+
+
+def test_set_risk_updates_the_task_file(store):
+    task = add(store)
+    store.set_risk(task.id, "high", "touches deploy/")
+    assert store.get_task(task.id).risk == "high"
+    assert Task.from_markdown(store.task_file(task.id).read_text(encoding="utf-8")).risk == "high"
+    assert store.events(task.id)[-1].message == "risk set to high: touches deploy/"
+    with pytest.raises(ValueError):
+        store.set_risk(task.id, "extreme", "no")
+
+
+def test_record_run_returns_its_number(store):
+    task = add(store)
+    fields = dict(
+        task_id=task.id,
+        role="worker",
+        runner="fake",
+        started=datetime(2026, 12, 2, 9, 0).astimezone(),
+        duration_s=1.0,
+        exit_code=0,
+        failure_kind=None,
+        cost=None,
+    )
+    assert store.record_run(**fields) == 1
+    assert store.record_run(**fields) == 2
+    assert store.worker_runs(task.id) == 2

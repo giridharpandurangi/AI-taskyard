@@ -11,6 +11,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from ai_taskyard.models import (
+    RISK_LEVELS,
     STATES,
     Task,
     can_move,
@@ -18,7 +19,7 @@ from ai_taskyard.models import (
     format_task_id,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Folders inside the workspace (SPEC.md 9.2).
 WORKSPACE_DIRS = ("inbox", "inbox/processed", "tasks", "worktrees", "knowledge", "daily")
@@ -93,6 +94,34 @@ _MIGRATIONS: dict[int, list[str]] = {
         )""",
         "ALTER TABLE tasks ADD COLUMN preflight_tries INTEGER NOT NULL DEFAULT 0",
     ],
+    3: [
+        # Each task's own worktree and branch, once its first worker starts.
+        """CREATE TABLE IF NOT EXISTS task_work (
+            task_id     TEXT PRIMARY KEY REFERENCES tasks(id),
+            project     TEXT NOT NULL,
+            base_commit TEXT NOT NULL,
+            branch      TEXT NOT NULL,
+            worktree    TEXT NOT NULL,
+            created     TEXT NOT NULL
+        )""",
+        # Results of the checks on a worker's result (SPEC.md 6.8), one row per check per round.
+        """CREATE TABLE IF NOT EXISTS checks (
+            seq     INTEGER PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES tasks(id),
+            round   INTEGER NOT NULL,
+            kind    TEXT NOT NULL,              -- evidence | verifier | tests | signoff
+            passed  INTEGER NOT NULL,
+            detail  TEXT NOT NULL DEFAULT '',
+            at      TEXT NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS checks_task ON checks(task_id)",
+        # AI runs and test runs in progress, so a restart can tell what was interrupted.
+        """CREATE TABLE IF NOT EXISTS jobs (
+            task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+            kind    TEXT NOT NULL,              -- worker | verifier | tests
+            started TEXT NOT NULL
+        )""",
+    ],
 }
 
 
@@ -151,6 +180,28 @@ class Baseline:
     failing: list[str] = field(default_factory=list)  # names of tests that already fail
     duration_s: float = 0.0
     output_tail: str = ""
+
+
+@dataclass
+class TaskWork:
+    """A task's worktree and branch."""
+
+    task_id: str
+    project: str
+    base_commit: str  # the base-branch commit the branch started from
+    branch: str
+    worktree: Path
+    created: str
+
+
+@dataclass
+class CheckRecord:
+    task_id: str
+    round: int
+    kind: str
+    passed: bool
+    detail: str
+    at: str
 
 
 @dataclass
@@ -453,9 +504,10 @@ class Store:
         exit_code: int | None,
         failure_kind: str | None,
         cost: float | None,
-    ) -> None:
+    ) -> int:
+        """Record one AI run. Returns its number, used to name its log file."""
         with self._transaction():
-            self._db.execute(
+            cursor = self._db.execute(
                 "INSERT INTO runs (task_id, role, runner, started, duration_s, exit_code,"
                 " failure_kind, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
@@ -469,6 +521,13 @@ class Store:
                     cost,
                 ),
             )
+        return int(cursor.lastrowid or 0)
+
+    def worker_runs(self, task_id: str) -> int:
+        row = self._db.execute(
+            "SELECT COUNT(*) FROM runs WHERE task_id = ? AND role = 'worker'", (task_id,)
+        ).fetchone()
+        return int(row[0])
 
     def usage_on(self, day: date) -> Usage:
         row = self._db.execute(
@@ -511,6 +570,95 @@ class Store:
                     baseline.output_tail,
                 ),
             )
+
+    # --- task worktrees, checks and jobs -----------------------------------------------------
+
+    def get_work(self, task_id: str) -> TaskWork | None:
+        row = self._db.execute(
+            "SELECT task_id, project, base_commit, branch, worktree, created FROM task_work"
+            " WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        values = list(row)
+        values[4] = Path(values[4])
+        return TaskWork(*values)
+
+    def save_work(self, work: TaskWork) -> None:
+        with self._transaction():
+            self._db.execute(
+                "INSERT OR REPLACE INTO task_work (task_id, project, base_commit, branch,"
+                " worktree, created) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    work.task_id,
+                    work.project,
+                    work.base_commit,
+                    work.branch,
+                    str(work.worktree),
+                    work.created,
+                ),
+            )
+
+    def delete_work(self, task_id: str) -> None:
+        with self._transaction():
+            self._db.execute("DELETE FROM task_work WHERE task_id = ?", (task_id,))
+
+    def add_check(self, task_id: str, round_: int, kind: str, passed: bool, detail: str) -> None:
+        with self._transaction():
+            self._state_of(task_id)
+            self._db.execute(
+                "INSERT INTO checks (task_id, round, kind, passed, detail, at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (task_id, round_, kind, int(passed), detail, now().isoformat()),
+            )
+
+    def checks_for(self, task_id: str, round_: int | None = None) -> list[CheckRecord]:
+        query = "SELECT task_id, round, kind, passed, detail, at FROM checks WHERE task_id = ?"
+        params: tuple = (task_id,)
+        if round_ is not None:
+            query += " AND round = ?"
+            params += (round_,)
+        rows = self._db.execute(query + " ORDER BY seq", params).fetchall()
+        return [CheckRecord(r[0], r[1], r[2], bool(r[3]), r[4], r[5]) for r in rows]
+
+    def latest_round(self, task_id: str) -> int:
+        row = self._db.execute(
+            "SELECT COALESCE(MAX(round), 0) FROM checks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        return int(row[0])
+
+    def start_job(self, task_id: str, kind: str) -> None:
+        with self._transaction():
+            self._db.execute(
+                "INSERT OR REPLACE INTO jobs (task_id, kind, started) VALUES (?, ?, ?)",
+                (task_id, kind, now().isoformat()),
+            )
+
+    def end_job(self, task_id: str) -> None:
+        with self._transaction():
+            self._db.execute("DELETE FROM jobs WHERE task_id = ?", (task_id,))
+
+    def jobs(self) -> list[tuple[str, str, str]]:
+        """(task, kind, started) for every job recorded as running."""
+        rows = self._db.execute("SELECT task_id, kind, started FROM jobs ORDER BY started")
+        return [(r[0], r[1], r[2]) for r in rows.fetchall()]
+
+    def set_risk(self, task_id: str, risk: str, reason: str) -> None:
+        """Change a task's risk level, in state.db and in its task.md, and record why."""
+        if risk not in RISK_LEVELS:
+            raise ValueError(f"unknown risk level {risk!r}")
+        path = self.task_file(task_id)
+        task = Task.from_markdown(path.read_text(encoding="utf-8"))
+        task.risk = risk
+        with self._transaction():
+            self._state_of(task_id)
+            self._db.execute(
+                "UPDATE tasks SET risk = ?, updated = ? WHERE id = ?",
+                (risk, now().isoformat(), task_id),
+            )
+            self._add_event(task_id, "note", None, None, f"risk set to {risk}: {reason}")
+            _write_text(path, task.to_markdown())
 
     # --- internals --------------------------------------------------------------------------
 

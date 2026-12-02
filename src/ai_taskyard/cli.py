@@ -21,6 +21,8 @@ from ai_taskyard.intake.cli_input import AddError, add_from_cli
 from ai_taskyard.loop import IntakeReport, RunReport, run_once
 from ai_taskyard.models import FINAL_STATES, RISK_LEVELS, STATES
 from ai_taskyard.store import InvalidMove, Store, TaskNotFound, TaskRow, WorkspaceError
+from ai_taskyard.taskwork import cleanup
+from ai_taskyard.worktrees import WorktreeError
 
 DESCRIPTION = "Run AI coding agents on tasks, and check every result before it counts as done."
 
@@ -209,6 +211,33 @@ def cmd_task_control(args: argparse.Namespace) -> int:
     return 0
 
 
+# While a task is in one of these states, its worktree is in use or waiting for your review.
+BUSY_STATES = ("preflight", "planning", "working", "checking", "closing", "awaiting_signoff")
+
+
+def cmd_cleanup(args: argparse.Namespace) -> int:
+    workspace = resolve_workspace(args.workspace)
+    with Store.open(workspace) as store:
+        row = store.get_task(args.task_id)
+        if row.state in BUSY_STATES:
+            raise CommandError(
+                f"{row.id} is {row.state}, so its worktree is in use. "
+                f"Stop or cancel it first (`ai-taskyard cancel {row.id}`)."
+            )
+        project = load_config(workspace).projects.get(row.project)
+        try:
+            removed = cleanup(store, project, row.id)
+        except WorktreeError as exc:
+            raise CommandError(str(exc)) from None
+        if removed:
+            store.add_note(row.id, "cleaned up by you: removed " + ", ".join(removed))
+    if not removed:
+        print(f"{row.id} has no worktree or branch to remove.")
+    for item in removed:
+        print(f"Removed {item}")
+    return 0
+
+
 def _check_can_run(row: TaskRow, config: Config) -> None:
     """Don't queue a task that can't run, when you could fix that first."""
     if not row.project:
@@ -333,6 +362,9 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         control = command(name, cmd_task_control, help_text)
         control.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
+
+    clean = command("cleanup", cmd_cleanup, "remove a task's worktree and branch")
+    clean.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
 
     run = command("run", cmd_run, "one pass: check the inbox, then preflight queued tasks")
     run.add_argument("--once", action="store_true", help="check once and exit")

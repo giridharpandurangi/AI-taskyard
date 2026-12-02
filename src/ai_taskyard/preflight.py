@@ -24,10 +24,10 @@ from ai_taskyard.procs import run_shell
 from ai_taskyard.runners import RunnerConfigError, RunnerSetup, load_runner_setup
 from ai_taskyard.runners.base import CheckResult
 from ai_taskyard.store import Baseline, Store, now
+from ai_taskyard.taskwork import check_worktree
 from ai_taskyard.worktrees import (
     WorktreeError,
     branch_commit,
-    branch_exists,
     is_repo,
     temporary_worktree,
 )
@@ -41,11 +41,6 @@ PREFLIGHT_COMMAND_TIMEOUT_S = 600
 OUTPUT_LINES_SHOWN = 30
 
 READY, WAIT, NEEDS_YOU = "planning", "queued", "needs_you"
-
-
-def task_branch(task_id: str) -> str:
-    """The branch a task's work goes on (SPEC.md section 12)."""
-    return f"ai-taskyard/{task_id}"
 
 
 @dataclass
@@ -280,26 +275,16 @@ def _check_worktree(
     checks: list[Check],
 ) -> None:
     problems = []
-    folder = store.workspace / "worktrees" / task_id
-    branch = task_branch(task_id)
-    if folder.exists():
-        problems.append(
-            f"a leftover worktree is in the way: {folder}. Remove it with "
-            f'`git -C "{project.path}" worktree remove --force "{folder}"`, '
-            "or delete the folder if git says it isn't a worktree"
-        )
-    if branch_exists(project.path, branch):
-        problems.append(
-            f"a leftover branch {branch} is in the way. Remove it with "
-            f'`git -C "{project.path}" branch -D {branch}` once you no longer need it'
-        )
+    state = check_worktree(store, project, task_id)
+    if not state.ok:
+        problems.append(state.detail)
     free = disk_free(store.workspace)
     if free < MIN_FREE_DISK_BYTES:
         problems.append(f"only {free / 1024**3:.1f} GB free on the workspace's disk (need 1 GB)")
     if problems:
         checks.append(Check("Worktree", False, "; ".join(problems), NEEDS_YOU))
     else:
-        checks.append(Check("Worktree", True, f"{free / 1024**3:.0f} GB free, nothing in the way"))
+        checks.append(Check("Worktree", True, f"{free / 1024**3:.0f} GB free, {state.detail}"))
 
 
 def _run_project_checks(project: Project, worktree: Path, checks: list[Check]) -> bool:

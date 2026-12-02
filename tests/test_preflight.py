@@ -13,6 +13,7 @@ from ai_taskyard.runners import RunnerSetup
 from ai_taskyard.runners.base import REQUIRED_ROLES, CheckResult
 from ai_taskyard.runners.fake import FakeRunner
 from ai_taskyard.store import Store
+from ai_taskyard.taskwork import ensure_worktree
 from gitrepo import git, make_repo
 
 # A tiny test suite: prints a FAILED line for each name in failing.txt, like pytest.
@@ -207,8 +208,18 @@ def test_leftovers_in_the_way_get_a_cleanup_hint(workspace, repo):
     result, state = check(workspace, task_id)
     assert state == NEEDS_YOU
     text = report(workspace, task_id)
-    assert "worktree remove --force" in text
-    assert f"branch -D ai-taskyard/{task_id}" in text
+    assert "a leftover folder is in the way" in text
+    assert f"a leftover branch ai-taskyard/{task_id} is in the way" in text
+    assert f"Run `ai-taskyard cleanup {task_id}`" in text
+
+
+def test_a_retried_task_reuses_its_own_worktree(workspace, repo):
+    task_id = add(workspace)
+    with Store.open(workspace) as store:
+        ensure_worktree(store, load_config(workspace).projects["app"], task_id)
+    result, state = check(workspace, task_id)
+    assert state == "planning"
+    assert "reusing" in report(workspace, task_id)
 
 
 def test_low_disk_space(workspace):
