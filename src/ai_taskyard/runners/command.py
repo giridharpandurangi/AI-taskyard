@@ -18,12 +18,9 @@ reads the cost if the tool prints it.
 
 from __future__ import annotations
 
-import codecs
-import contextlib
 import os
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -31,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from ai_taskyard.procs import kill_tree, new_process_group, start_reader
 from ai_taskyard.runners.base import CheckResult, FailureKind, RunRequest, RunResult
 
 PROMPT_MODES = ("stdin", "arg", "file")
@@ -173,15 +171,14 @@ class CommandHandle:
                 stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                **_new_process_group(),
+                **new_process_group(),
             )
         except OSError as exc:
             kind = FailureKind.MISSING if isinstance(exc, FileNotFoundError) else FailureKind.CRASH
             self._finish(RunResult(None, f"could not start: {exc}", 0.0, kind))
             return
 
-        self._reader = threading.Thread(target=self._read, daemon=True)
-        self._reader.start()
+        self._reader = start_reader(self._proc, self._keep)
         if stdin_text is not None:
             threading.Thread(target=self._feed, args=(stdin_text,), daemon=True).start()
         threading.Thread(target=self._watch, args=(request.timeout_s,), daemon=True).start()
@@ -217,7 +214,7 @@ class CommandHandle:
             if self._done.is_set() or self._proc is None or self._proc.poll() is not None:
                 return
             self._stop_reason = self._stop_reason or FailureKind.STOPPED
-        _kill_tree(self._proc)
+        kill_tree(self._proc)
         self._done.wait(timeout=30)
 
     def result(self) -> RunResult:
@@ -227,19 +224,10 @@ class CommandHandle:
 
     # --- background threads ------------------------------------------------------------------
 
-    def _read(self) -> None:
-        assert self._proc is not None and self._proc.stdout is not None
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        stream = self._proc.stdout
-        while True:
-            chunk = stream.read1(65536)
-            text = decoder.decode(chunk, final=not chunk)
-            if text:
-                with self._lock:
-                    self._chunks.append(text)
-                    self._last_activity = datetime.now().astimezone()
-            if not chunk:
-                return
+    def _keep(self, text: str) -> None:
+        with self._lock:
+            self._chunks.append(text)
+            self._last_activity = datetime.now().astimezone()
 
     def _feed(self, text: str) -> None:
         assert self._proc is not None and self._proc.stdin is not None
@@ -256,7 +244,7 @@ class CommandHandle:
         except subprocess.TimeoutExpired:
             with self._lock:
                 self._stop_reason = self._stop_reason or FailureKind.TIMEOUT
-            _kill_tree(self._proc)
+            kill_tree(self._proc)
         # Programs the tool started may still hold the output pipe open; don't wait forever.
         self._reader.join(timeout=10)
         duration = time.monotonic() - self._started
@@ -328,34 +316,3 @@ def _find_program(name: str) -> str | None:
         return found
     path = Path(name).expanduser()
     return str(path) if path.is_file() else None
-
-
-def _new_process_group() -> dict:
-    if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-    return {"start_new_session": True}
-
-
-def _kill_tree(proc: subprocess.Popen) -> None:
-    """Stop the tool and every program it started."""
-    if proc.poll() is not None:
-        return
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-            capture_output=True,
-            check=False,
-        )
-    else:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-            proc.wait(timeout=5)
-        except ProcessLookupError:
-            pass
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill()

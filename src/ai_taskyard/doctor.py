@@ -5,9 +5,6 @@ Plain code, no AI. Each check reports ok, a warning, or a problem.
 
 from __future__ import annotations
 
-import os
-import shutil
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +12,7 @@ from pathlib import Path
 from ai_taskyard.config import Config, ConfigError, load_config
 from ai_taskyard.runners import RunnerSetup, load_runner_setup
 from ai_taskyard.store import WORKSPACE_DIRS, Store, WorkspaceError
+from ai_taskyard.worktrees import branch_exists, git_version, is_repo
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 
@@ -76,11 +74,11 @@ def run_doctor(workspace: Path) -> list[Section]:
 
 def _check_git() -> Section:
     section = Section("Git")
-    version = _git(["--version"])
+    version = git_version()
     if version is None:
         section.fail("git is not installed or not on PATH")
     else:
-        section.ok(version.strip())
+        section.ok(version)
     return section
 
 
@@ -93,12 +91,11 @@ def _check_projects(config: Config) -> Section:
         if not project.path.is_dir():
             section.fail(f"{label} folder {project.path} doesn't exist")
             continue
-        if _git(["-C", str(project.path), "rev-parse", "--is-inside-work-tree"]) is None:
+        if not is_repo(project.path):
             section.fail(f"{label} {project.path} is not a git repository")
             continue
         branch = project.base_branch
-        ref = f"refs/heads/{branch}"
-        if _git(["-C", str(project.path), "rev-parse", "--verify", "--quiet", ref]) is None:
+        if not branch_exists(project.path, branch):
             section.fail(f"{label} base branch {branch!r} not found in {project.path}")
             continue
         section.ok(f"{label} git repository at {project.path}, base branch {branch!r}")
@@ -173,27 +170,6 @@ def _check_intake(workspace: Path, config: Config) -> Section:
     else:
         section.ok("email: switched off")
     return section
-
-
-def _git(args: list[str]) -> str | None:
-    """Run git; return its output, or None if git is missing or the command failed."""
-    git = shutil.which("git")
-    if git is None:
-        return None
-    try:
-        done = subprocess.run(
-            [git, *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-            check=False,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return done.stdout if done.returncode == 0 else None
 
 
 def _writable(folder: Path) -> bool:

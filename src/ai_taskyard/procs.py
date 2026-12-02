@@ -1,0 +1,133 @@
+"""Running programs: start them in their own process group, read their output in the
+background, and stop them together with anything they started."""
+
+from __future__ import annotations
+
+import codecs
+import contextlib
+import os
+import signal
+import subprocess
+import threading
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+MAX_KEPT_OUTPUT = 200_000  # characters; the end of the output is kept, where results usually are
+
+
+def new_process_group() -> dict:
+    """Popen settings that put the program in its own group, so it can be stopped as a whole."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Stop a program and every program it started."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            capture_output=True,
+            check=False,
+        )
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=5)
+        except ProcessLookupError:
+            pass
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def start_reader(proc: subprocess.Popen, on_text: Callable[[str], None]) -> threading.Thread:
+    """Read the program's output in the background, so it never blocks on a full pipe."""
+
+    def read() -> None:
+        assert proc.stdout is not None
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        while True:
+            chunk = proc.stdout.read1(65536)
+            text = decoder.decode(chunk, final=not chunk)
+            if text:
+                on_text(text)
+            if not chunk:
+                return
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    return thread
+
+
+@dataclass
+class ShellOutcome:
+    exit_code: int | None  # None if it never started or was stopped at the time limit
+    output: str
+    duration_s: float
+    timed_out: bool = False
+    start_error: str = ""  # why it couldn't start, if it couldn't
+
+    @property
+    def ok(self) -> bool:
+        return self.exit_code == 0 and not self.timed_out
+
+
+def run_shell(
+    command: str,
+    cwd: Path,
+    timeout_s: float,
+    env: Mapping[str, str] | None = None,
+) -> ShellOutcome:
+    """Run one of the project's own commands (like `make test`) through the system shell."""
+    started = time.monotonic()
+    chunks: list[str] = []
+    size = 0
+    lock = threading.Lock()
+
+    def keep(text: str) -> None:
+        nonlocal size
+        with lock:
+            chunks.append(text)
+            size += len(text)
+            while size > MAX_KEPT_OUTPUT and len(chunks) > 1:
+                size -= len(chunks.pop(0))
+
+    try:
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            env=dict(env) if env is not None else None,
+            **new_process_group(),
+        )
+    except OSError as exc:
+        return ShellOutcome(None, "", time.monotonic() - started, start_error=str(exc))
+
+    reader = start_reader(proc, keep)
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        kill_tree(proc)
+    reader.join(timeout=10)
+    with lock:
+        output = "".join(chunks)
+    return ShellOutcome(
+        exit_code=None if timed_out else proc.returncode,
+        output=output,
+        duration_s=time.monotonic() - started,
+        timed_out=timed_out,
+    )

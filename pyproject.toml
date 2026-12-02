@@ -33,6 +33,7 @@ ai_taskyard = ["data/*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]  # so tests can share helpers like gitrepo.py
 addopts = "-q"
 
 [tool.ruff]
