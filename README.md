@@ -6,12 +6,13 @@ worker agents do them in isolated git worktrees, and an independent verifier che
 the result before anything counts as done. What was learned is saved for next time,
 and a daily log records what happened.
 
-> **Status:** early development. Milestones M1 to M3 are built: you can add tasks from the
-> command line or an inbox folder, list and inspect them, set up AI tools as runners, check
-> your setup with `doctor`, and have each task checked for readiness (preflight) with a
-> record of which tests already fail (the baseline). Tasks aren't worked on by AI yet; that
-> starts in M4. Tested on Windows (Python 3.14 and 3.12) and Linux (Ubuntu 24.04 in WSL,
-> Python 3.12).
+> **Status:** early development. Milestones M1 to M4 are built: you can add tasks from the
+> command line or an inbox folder, set up AI tools as runners, and have `ai-taskyard run` take
+> each task through preflight, an AI worker in its own git worktree, an evidence check, an
+> independent AI verifier, your project's own tests and a close check, ending with a branch
+> for you to review and merge. Until M5 (failure handling) a failed step stops the task and
+> asks you; until M6 (the orchestrator) the plan is made from the task itself. Tested on
+> Windows (Python 3.14 and 3.12) and Linux (Ubuntu 24.04 in WSL, Python 3.12).
 > The design is in [SPEC.md](SPEC.md); the build order is in its section 11.
 
 ## Try it
@@ -60,17 +61,12 @@ example `npm ci && npm test`. The results go to the task's `preflight.md` (shown
 `ai-taskyard show`). A ready task moves to `planning`; one with a problem moves to
 `needs_you`, with what to fix.
 
-To move a task along yourself:
+### Setting up AI tools
 
-```sh
-ai-taskyard retry T-0001      # you fixed what it needed: back to the queue
-ai-taskyard approve T-0002    # a task waiting for your OK joins the queue
-ai-taskyard reject T-0002     # ...or doesn't
-ai-taskyard cancel T-0003     # stop a task that isn't finished
-```
-
-Set up your AI tools under `[runners.NAME]` in the same file (replace the `<placeholders>`
-with a real command-line tool and model), then check everything:
+Set up your AI tools under `[runners.NAME]` in `config.toml` (replace the `<placeholders>`
+with a real command-line tool and model). The tool must run without anyone at the keyboard,
+already signed in: AI Taskyard never signs in or answers prompts for you. Then check
+everything:
 
 ```sh
 ai-taskyard doctor
@@ -79,7 +75,55 @@ ai-taskyard doctor
 It checks your projects, asks each AI tool for its version (no AI work is done), and warns
 if the worker and verifier use the same model.
 
+### Running tasks
+
+`ai-taskyard run` keeps going until you press Ctrl-C; `run --once` stops when there's nothing
+more to do without you. For each ready task it:
+
+1. writes a plan from the task (its goal, your "done when" items, general steps);
+2. starts the **worker** AI in a fresh git worktree on branch `ai-taskyard/T-0001`. It commits
+   there and writes a progress note and a report;
+3. runs the **evidence check**: a report, at least one commit, nothing in `forbidden_paths`,
+   nothing that looks like a key or password. A change to `high_risk_paths` makes the task high
+   risk;
+4. starts the **verifier** AI in its own throwaway copy. It sees the task, the "done when"
+   items and the diff, but not the worker's report, and writes a verdict on each item;
+5. runs your `test_command` itself: no test may fail that wasn't already failing;
+6. closes the task. High-risk work waits for your sign-off first.
+
+A finished task leaves its branch for you to review and merge; AI Taskyard never pushes or
+merges. Several tasks run side by side, up to `max_workers`. Every AI run's output is saved in
+the task's `runs/` folder, with anything that looks like a secret hidden.
+
+Write "done when" items in the task file, and the verifier checks each one:
+
+```markdown
+The upload step fails on brief network errors.
+
+## Done when
+- Upload retries up to 3 times on connection errors.
+- A new test covers the retry.
+```
+
+To move a task along yourself:
+
+```sh
+ai-taskyard show T-0001       # its plan, report, verdicts, checks and history
+ai-taskyard retry T-0001      # you fixed what it needed: back to the queue
+ai-taskyard approve T-0002    # a task waiting for your OK joins the queue
+ai-taskyard reject T-0002     # ...or doesn't
+ai-taskyard signoff T-0003    # high-risk work you've reviewed can close
+ai-taskyard send-back T-0003 --notes "Keep the old flag working"   # ...or goes back
+ai-taskyard cancel T-0004     # stop a task that isn't finished
+ai-taskyard cleanup T-0004    # remove its worktree and branch (and any work on them)
+```
+
+When a check fails, the task waits for you with the reason, and what failed is saved in the
+task's `notes.md`, which the worker reads when you `retry`.
+
 To use another workspace, pass `--workspace PATH` or set `AI_TASKYARD_HOME`.
+
+### Running AI Taskyard's own tests
 
 Run the tests and the linter:
 
