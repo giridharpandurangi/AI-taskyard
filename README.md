@@ -10,7 +10,8 @@ and a daily log records what happened.
 > command line or an inbox folder, list and inspect them, set up AI tools as runners, check
 > your setup with `doctor`, and have each task checked for readiness (preflight) with a
 > record of which tests already fail (the baseline). Tasks aren't worked on by AI yet; that
-> starts in M4.
+> starts in M4. Tested on Windows (Python 3.14 and 3.12) and Linux (Ubuntu 24.04 in WSL,
+> Python 3.12).
 > The design is in [SPEC.md](SPEC.md); the build order is in its section 11.
 
 ## Try it
