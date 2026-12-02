@@ -29,7 +29,7 @@ ai-taskyard = "ai_taskyard.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ai_taskyard = ["data/*.toml"]
+ai_taskyard = ["data/*.toml", "prompts/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

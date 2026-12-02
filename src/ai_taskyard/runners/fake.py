@@ -29,6 +29,9 @@ class FakeReply:
     silent: bool = False  # prints nothing while running (looks stalled)
     files: dict[str, str] = field(default_factory=dict)  # written into the workdir at start
     cost: float | None = None
+    # Called with the request at start, after `files` are written: for tests that need the
+    # "tool" to do more, like committing its work or writing a verdict.
+    action: Callable[[RunRequest], None] | None = None
 
 
 class FakeClock:
@@ -87,6 +90,8 @@ class FakeRunner:
             path = request.workdir / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8", newline="\n")
+        if reply.action is not None:
+            reply.action(request)
         return FakeHandle(reply, request, self.clock, self.sleep)
 
 

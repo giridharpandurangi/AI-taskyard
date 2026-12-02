@@ -523,6 +523,11 @@ class Store:
             )
         return int(cursor.lastrowid or 0)
 
+    def task_runs(self, task_id: str) -> int:
+        """How many AI runs a task has had, of any role."""
+        row = self._db.execute("SELECT COUNT(*) FROM runs WHERE task_id = ?", (task_id,)).fetchone()
+        return int(row[0])
+
     def worker_runs(self, task_id: str) -> int:
         row = self._db.execute(
             "SELECT COUNT(*) FROM runs WHERE task_id = ? AND role = 'worker'", (task_id,)
