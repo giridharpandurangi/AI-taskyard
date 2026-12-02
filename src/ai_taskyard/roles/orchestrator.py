@@ -269,7 +269,10 @@ def _item(
     task_id = group.task_id
     mode = group.mode
     folder = store.task_dir(task_id)
-    choices = ", ".join(f"`{choice}`" for choice in CHOICES[mode])
+    offered = CHOICES[mode]
+    if mode == MODE_FAILURE and not _fallback(store, setup, task_id):
+        offered = tuple(choice for choice in offered if choice != "switch_runner")
+    choices = ", ".join(f"`{choice}`" for choice in offered)
     lines = [
         f"## Item {number}: {task_id}, {_HEADINGS[mode]}",
         "",

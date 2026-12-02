@@ -347,6 +347,12 @@ class Engine:
             )
         for item in taken:
             self.store.release_decision(item.seq)
+        for task_id in dict.fromkeys(item.task_id for item in taken):
+            self.store.add_note(
+                task_id,
+                "interrupted: AI Taskyard stopped while the orchestrator was deciding for it; "
+                "it's asked again",
+            )
         if calls:
             self._say(
                 "", "an orchestrator call was cut short when AI Taskyard stopped; it's made again"
