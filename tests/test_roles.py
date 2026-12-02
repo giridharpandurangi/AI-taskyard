@@ -52,7 +52,7 @@ def test_starter_plan_uses_the_title_when_there_is_no_description():
     assert parse_plan(starter_plan(task(what=""), "normal")).goal == "Greet people"
 
 
-@pytest.mark.parametrize("role", ["worker", "verifier"])
+@pytest.mark.parametrize("role", ["worker", "verifier", "orchestrator"])
 def test_prompt_templates_have_no_unknown_placeholders(role):
     """Every `$name` in a template is one the code fills in."""
     from importlib import resources

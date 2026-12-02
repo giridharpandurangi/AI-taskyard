@@ -76,7 +76,7 @@ def record_interrupted(
 
 def _record(
     store: Store,
-    task_id: str,
+    task_id: str | None,
     role: str,
     runner_name: str,
     started: datetime,
@@ -93,12 +93,29 @@ def _record(
         failure_kind=result.failure_kind,
         cost=result.cost,
     )
-    number = store.task_runs(task_id)  # numbered within the task: 0001, 0002, ...
-    log = store.task_dir(task_id) / "runs" / f"{number:04d}-{role}.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
+    assert task_id
+    return write_log(store, task_id, role, runner_name, started, result, stop_detail)
+
+
+def write_log(
+    store: Store,
+    task_id: str,
+    role: str,
+    runner_name: str,
+    started: datetime,
+    result: RunResult,
+    stop_detail: str,
+    extra: list[str] | None = None,
+) -> Path:
+    """Save a run's output in the task's `runs/` folder, numbered 0001, 0002, ..."""
+    folder = store.task_dir(task_id) / "runs"
+    folder.mkdir(parents=True, exist_ok=True)
+    number = len(list(folder.glob("*.log"))) + 1
+    log = folder / f"{number:04d}-{role}.log"
     header = [
         f"role: {role}",
         f"runner: {runner_name}",
+        *(extra or []),
         f"started: {started.isoformat(timespec='seconds')}",
         f"duration: {result.duration_s:.1f}s",
         f"exit code: {result.exit_code}",

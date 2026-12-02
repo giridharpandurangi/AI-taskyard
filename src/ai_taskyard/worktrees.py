@@ -199,8 +199,24 @@ def added_lines(repo: Path, base: str, head: str) -> list[AddedLine]:
 
 def diff_text(repo: Path, base: str, head: str, limit: int = 60_000) -> str:
     """A summary and the full diff between two commits, cut to `limit` characters."""
-    stat = git(["diff", "--stat", "--no-color", base, head], cwd=repo)
-    full = git(["diff", "--no-color", "--no-ext-diff", base, head], cwd=repo, timeout_s=600)
+    return _diff(repo, [base, head], limit)
+
+
+def worktree_diff(worktree: Path, base: str, limit: int = 60_000) -> str:
+    """What has changed in a worktree since `base`, committed or not, cut to `limit`
+    characters. New files not yet added to git are listed by name."""
+    text = _diff(worktree, [base], limit)
+    new = git(["ls-files", "--others", "--exclude-standard"], cwd=worktree)
+    names = [name for name in new.stdout.splitlines() if name.strip()]
+    if names:
+        shown = names[:50] + ([f"... and {len(names) - 50} more"] if len(names) > 50 else [])
+        text += "\n\nNew files not yet added to git:\n" + "\n".join(shown)
+    return text
+
+
+def _diff(cwd: Path, revisions: list[str], limit: int) -> str:
+    stat = git(["diff", "--stat", "--no-color", *revisions], cwd=cwd)
+    full = git(["diff", "--no-color", "--no-ext-diff", *revisions], cwd=cwd, timeout_s=600)
     text = stat.stdout.rstrip() + "\n\n" + full.stdout
     if len(text) > limit:
         text = text[:limit] + f"\n\n[... diff cut here: {len(text) - limit} more characters ...]"
