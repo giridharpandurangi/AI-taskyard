@@ -53,9 +53,11 @@ reads the base branch and runs your tests in a throwaway copy.
 `run --once` also runs **preflight** on queued tasks, as many as there are free worker slots
 (`max_workers`, 2 by default). It checks the repository, environment variables, AI tools,
 daily limits and disk space, runs the project's `preflight_commands`, and runs its
-`test_command` once on the base branch to record which tests already fail. The results go to
-the task's `preflight.md` (shown by `ai-taskyard show`). A ready task moves to `planning`;
-one with a problem moves to `needs_you`, with what to fix.
+`test_command` once on the base branch to record which tests already fail. That run happens
+in a fresh copy where nothing is installed yet, so put any setup in `test_command` itself, for
+example `npm ci && npm test`. The results go to the task's `preflight.md` (shown by
+`ai-taskyard show`). A ready task moves to `planning`; one with a problem moves to
+`needs_you`, with what to fix.
 
 Set up your AI tools under `[runners.NAME]` in the same file (replace the `<placeholders>`
 with a real command-line tool and model), then check everything:

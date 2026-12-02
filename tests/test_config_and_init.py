@@ -68,6 +68,19 @@ def test_example_config_loads(tmp_path):
     assert config.cli_trusted and config.folder.enabled and config.folder.trusted
     assert not config.folder.import_existing
     assert "runners" in config.raw  # kept for later milestones
+    project = config.projects["example-app"]
+    assert (project.test_timeout_minutes, project.failed_test_patterns) == (30, [])
+
+
+def test_spec_example_config_loads(tmp_path):
+    """SPEC.md 9.3 and the code agree on the config's shape."""
+    spec = (Path(__file__).parents[1] / "SPEC.md").read_text(encoding="utf-8")
+    block = spec.split("### 9.3", 1)[1].split("```toml", 1)[1].split("```", 1)[0]
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.toml").write_text(block, encoding="utf-8")
+    config = load_config(home)
+    assert config.projects["example-app"].test_timeout_minutes == 30
 
 
 def test_missing_config(tmp_path):

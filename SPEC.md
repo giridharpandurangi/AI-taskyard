@@ -2,7 +2,7 @@
 
 |            |                                                                       |
 |------------|-----------------------------------------------------------------------|
-| Status     | **v0.3, approved by the owner on 2 December 2026.** v0.3 only renames the project to AI Taskyard (working name: agent-kit). Changes need the owner's approval. |
+| Status     | **v0.4, approved by the owner on 2 December 2026.** v0.4 adds two optional project settings to the example config (9.3): `test_timeout_minutes` and `failed_test_patterns`. v0.3 renamed the project to AI Taskyard (working name: agent-kit). Changes need the owner's approval. |
 | Date       | 2 December 2026                                                       |
 | License    | MIT                                                                   |
 | Visual     | `docs/flow.html` shows this whole spec as one diagram.                |
@@ -696,6 +696,9 @@ required_env = ["EXAMPLE_API_URL"]
 preflight_commands = ["make deps-check"]
 forbidden_paths = [".env", "secrets/"]
 high_risk_paths = ["deploy/", ".ci/"]
+test_timeout_minutes = 30        # optional (default 30): stop the tests after this long
+failed_test_patterns = []        # optional: patterns with one (group) around a failing test's
+                                 # name, for test output that isn't recognised (empty = built in)
 
 [runners.strong]
 type = "command"

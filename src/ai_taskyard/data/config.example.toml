@@ -8,12 +8,15 @@ workspace = "~/ai-taskyard-home"
 [projects.example-app]
 path = "~/code/example-app"
 base_branch = "main"
-test_command = "make test"
+test_command = "make test"       # runs in a fresh copy: include any setup, like "npm ci && npm test"
 lint_command = "make lint"
 required_env = ["EXAMPLE_API_URL"]
 preflight_commands = ["make deps-check"]
 forbidden_paths = [".env", "secrets/"]
 high_risk_paths = ["deploy/", ".ci/"]
+test_timeout_minutes = 30        # optional (default 30): stop the tests after this long
+failed_test_patterns = []        # optional: patterns with one (group) around a failing test's
+                                 # name, for test output that isn't recognised (empty = built in)
 
 # Runners start an AI tool. Replace the <...> placeholders with a real tool and model.
 [runners.strong]
