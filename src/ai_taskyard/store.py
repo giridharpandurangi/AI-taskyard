@@ -178,6 +178,13 @@ _MIGRATIONS: dict[int, list[str]] = {
             outcome     TEXT NOT NULL DEFAULT ''
         )""",
         "CREATE INDEX IF NOT EXISTS learning_step ON learning(step)",
+        # Tasks that ended before there was a librarian aren't learned from all at once.
+        """INSERT INTO learning (task_id, through_run, step, created, finished, outcome)
+        SELECT r.task_id, MAX(r.seq), 'dropped', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'),
+            strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'), 'ended before AI Taskyard had a librarian'
+        FROM runs r JOIN tasks t ON t.id = r.task_id
+        WHERE r.role IN ('worker', 'verifier') AND t.state IN ('done', 'failed', 'needs_you')
+        GROUP BY r.task_id""",
     ],
 }
 
@@ -297,6 +304,22 @@ class PausedRunner:
 
 
 @dataclass
+class LearningItem:
+    """A task the librarian learns from (SPEC.md 6.9), and how far it has got."""
+
+    seq: int
+    task_id: str
+    through_run: int  # the last worker or verifier run it covers
+    step: str  # librarian | confirm | done | dropped
+    facts: list[str]  # draft facts waiting for the verifier to confirm them
+    tries: int  # unusable answers so far at this step
+    created: str
+    started: str | None  # set while a run for it is going
+    finished: str | None
+    outcome: str
+
+
+@dataclass
 class Usage:
     """AI runs on one day, for the daily limits."""
 
@@ -398,6 +421,10 @@ class Store:
     @property
     def tasks_dir(self) -> Path:
         return self.workspace / "tasks"
+
+    @property
+    def knowledge_dir(self) -> Path:
+        return self.workspace / "knowledge"
 
     @property
     def inbox_dir(self) -> Path:
@@ -927,6 +954,100 @@ class Store:
             self._add_event(task_id, "note", None, None, f"risk set to {risk}: {reason}")
             _write_text(path, task.to_markdown())
 
+    # --- the librarian's queue and fact ids (SPEC.md 6.9) -------------------------------------
+
+    def tasks_to_learn_from(self) -> list[tuple[str, int]]:
+        """Tasks that ended (done, failed or needs_you) after worker or verifier runs the
+        librarian hasn't looked at yet, with the last of those runs."""
+        rows = self._db.execute(
+            "SELECT r.task_id, MAX(r.seq) FROM runs r JOIN tasks t ON t.id = r.task_id"
+            " WHERE r.role IN ('worker', 'verifier') AND t.state IN ('done', 'failed', 'needs_you')"
+            " GROUP BY r.task_id HAVING MAX(r.seq) > COALESCE("
+            "(SELECT MAX(l.through_run) FROM learning l WHERE l.task_id = r.task_id), 0)"
+            " ORDER BY MIN(t.seq)"
+        ).fetchall()
+        return [(str(row[0]), int(row[1])) for row in rows]
+
+    def add_learning(self, task_id: str, through_run: int) -> int:
+        with self._transaction():
+            self._state_of(task_id)
+            cursor = self._db.execute(
+                "INSERT INTO learning (task_id, through_run, step, created)"
+                " VALUES (?, ?, 'librarian', ?)",
+                (task_id, through_run, now().isoformat()),
+            )
+        return int(cursor.lastrowid or 0)
+
+    def learning(
+        self, step: str | tuple[str, ...] | None = None, task_id: str | None = None
+    ) -> list[LearningItem]:
+        """Learning items, oldest first, filtered by step and task."""
+        query = f"SELECT {_LEARNING_COLUMNS} FROM learning WHERE 1 = 1"
+        params: list = []
+        if step is not None:
+            wanted = (step,) if isinstance(step, str) else step
+            query += f" AND step IN ({','.join('?' * len(wanted))})"
+            params += wanted
+        if task_id is not None:
+            query += " AND task_id = ?"
+            params.append(task_id)
+        rows = self._db.execute(query + " ORDER BY seq", params).fetchall()
+        return [_learning_item(row) for row in rows]
+
+    def get_learning(self, seq: int) -> LearningItem:
+        row = self._db.execute(
+            f"SELECT {_LEARNING_COLUMNS} FROM learning WHERE seq = ?", (seq,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(seq)
+        return _learning_item(row)
+
+    def start_learning(self, seq: int) -> None:
+        with self._transaction():
+            self._db.execute(
+                "UPDATE learning SET started = ? WHERE seq = ?", (now().isoformat(), seq)
+            )
+
+    def release_learning(self, seq: int, unusable: bool = False) -> int:
+        """Its run ended without a usable answer: it waits to be tried again. `unusable`
+        counts the try. Returns its tries so far at this step."""
+        with self._transaction():
+            self._db.execute(
+                "UPDATE learning SET started = NULL, tries = tries + ? WHERE seq = ?",
+                (int(unusable), seq),
+            )
+            row = self._db.execute("SELECT tries FROM learning WHERE seq = ?", (seq,)).fetchone()
+        return int(row[0]) if row else 0
+
+    def to_confirm(self, seq: int, facts: list[str]) -> None:
+        """The librarian is done; the verifier checks these draft facts next."""
+        with self._transaction():
+            self._db.execute(
+                "UPDATE learning SET step = 'confirm', facts = ?, tries = 0, started = NULL"
+                " WHERE seq = ?",
+                (",".join(facts), seq),
+            )
+
+    def finish_learning(self, seq: int, step: str, outcome: str) -> None:
+        assert step in ("done", "dropped")
+        with self._transaction():
+            self._db.execute(
+                "UPDATE learning SET step = ?, started = NULL, finished = ?, outcome = ?"
+                " WHERE seq = ?",
+                (step, now().isoformat(), printable(outcome), seq),
+            )
+
+    def next_fact_number(self, at_least: int = 0) -> int:
+        """A number for a new fact (F-0007): one more than any handed out, or than
+        `at_least` (the highest found in the knowledge folder)."""
+        with self._transaction():
+            row = self._db.execute("SELECT value FROM meta WHERE key = 'last_fact'").fetchone()
+            number = max(int(row[0]) if row else 0, at_least) + 1
+            self._db.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_fact', ?)", (str(number),)
+            )
+        return number
+
     # --- internals --------------------------------------------------------------------------
 
     def _transaction(self) -> _Transaction:
@@ -964,6 +1085,15 @@ _TASK_COLUMNS = (
 _DECISION_COLUMNS = (
     "seq, task_id, kind, detail, status, created, call, taken_at, tries, outcome, finished"
 )
+_LEARNING_COLUMNS = (
+    "seq, task_id, through_run, step, facts, tries, created, started, finished, outcome"
+)
+
+
+def _learning_item(row: tuple) -> LearningItem:
+    values = list(row)
+    values[4] = [fact for fact in str(values[4]).split(",") if fact]
+    return LearningItem(*values)
 
 
 class _Transaction:

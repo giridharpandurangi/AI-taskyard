@@ -398,3 +398,70 @@ def test_worker_runner_override(store):
     assert store.worker_runner(task.id) is None
     store.set_worker_runner(task.id, "other")
     assert store.worker_runner(task.id) == "other"
+
+
+def set_state(store: Store, task_id: str, state: str) -> None:
+    """Put a task straight into a state (the moves themselves are tested elsewhere)."""
+    store._db.execute("UPDATE tasks SET state = ? WHERE id = ?", (state, task_id))
+    store._db.commit()
+
+
+def test_the_librarians_queue(store):
+    """A task joins the queue when it ends after worker or verifier runs the librarian hasn't
+    seen (SPEC.md 6.9)."""
+    done, failed, waiting, working = (add(store).id for _ in range(4))
+    for task_id in (done, failed, waiting, working):
+        record(store, task_id)
+    record(store, done, role="orchestrator")  # not work the librarian learns from
+    set_state(store, done, "done")
+    set_state(store, failed, "failed")
+    set_state(store, waiting, "needs_you")
+    set_state(store, working, "working")
+    found = store.tasks_to_learn_from()
+    assert [task_id for task_id, _ in found] == [done, failed, waiting]
+
+    for task_id, through in found:
+        store.add_learning(task_id, through)
+    assert store.tasks_to_learn_from() == []
+    seq = store.learning(task_id=done)[0].seq
+    store.start_learning(seq)
+    assert store.get_learning(seq).started
+    assert store.release_learning(seq, unusable=True) == 1
+    assert store.get_learning(seq).started is None
+    store.to_confirm(seq, ["F-0001", "F-0002"])
+    item = store.get_learning(seq)
+    assert (item.step, item.facts, item.tries) == ("confirm", ["F-0001", "F-0002"], 0)
+    assert [i.task_id for i in store.learning(("librarian", "confirm"))] == [done, failed, waiting]
+    store.finish_learning(seq, "done", "F-0001 added")
+    assert store.get_learning(seq).step == "done"
+
+    before = store.learning(task_id=waiting)[0].through_run
+    record(store, waiting, role="verifier")  # retried, worked on again, ended again
+    ((again, through),) = store.tasks_to_learn_from()
+    assert again == waiting and through > before
+
+
+def test_fact_numbers_never_repeat(store):
+    assert store.next_fact_number() == 1
+    assert store.next_fact_number(at_least=7) == 8
+    assert store.next_fact_number() == 9
+
+
+def test_upgrading_to_version_6_doesnt_learn_from_old_tasks(tmp_path):
+    """Tasks that ended before there was a librarian aren't all learned from at once."""
+    home = tmp_path / "home"
+    with Store.create(home) as store:
+        ended, queued = add(store).id, add(store).id
+        record(store, ended)
+        record(store, queued)
+        set_state(store, ended, "done")
+        store._db.execute("DROP TABLE learning")
+        store._db.execute("UPDATE meta SET value = '5' WHERE key = 'schema_version'")
+        store._db.commit()
+    with Store.open(home) as store:
+        (old,) = store.learning()
+        assert (old.task_id, old.step) == (ended, "dropped")
+        assert old.outcome == "ended before AI Taskyard had a librarian"
+        assert store.tasks_to_learn_from() == []
+        set_state(store, queued, "done")
+        assert [task_id for task_id, _ in store.tasks_to_learn_from()] == [queued]

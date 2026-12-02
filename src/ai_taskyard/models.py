@@ -132,7 +132,7 @@ class Task:
             fields.append(("parent", self.parent))
         lines = ["---"]
         for key, value in fields:
-            rendered = _yaml_scalar(value)
+            rendered = yaml_scalar(value)
             lines.append(f"{key}: {rendered}" if rendered else f"{key}:")
         lines.append("---")
         lines.append("## What")
@@ -172,7 +172,7 @@ class Task:
         return task
 
 
-def _yaml_scalar(value: object) -> str:
+def yaml_scalar(value: object) -> str:
     if value is None:
         return ""
     if isinstance(value, datetime):
