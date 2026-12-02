@@ -42,7 +42,7 @@ def test_reject(run, home):
     assert state(home, "T-0001") == "cancelled"
 
 
-@pytest.mark.parametrize("command", ["approve", "reject", "retry"])
+@pytest.mark.parametrize("command", ["approve", "reject", "retry", "stop"])
 def test_wrong_state_is_explained(run, home, command):
     run("add", "Fix the header", "--project", "example-app")  # trusted: queued
     code, _, err = run(command, "T-0001")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,8 +21,10 @@ from ai_taskyard.doctor import FAIL, OK, WARN, count, run_doctor
 from ai_taskyard.intake.cli_input import AddError, add_from_cli
 from ai_taskyard.loop import Engine, Step
 from ai_taskyard.models import FINAL_STATES, RISK_LEVELS, STATES
+from ai_taskyard.preflight import TASK_ROLES
 from ai_taskyard.roles.worker import add_note
 from ai_taskyard.runlock import RunLock
+from ai_taskyard.runners import RunnerConfigError, load_runner_setup
 from ai_taskyard.store import InvalidMove, Store, TaskNotFound, TaskRow, WorkspaceError, now
 from ai_taskyard.taskwork import cleanup
 from ai_taskyard.worktrees import WorktreeError
@@ -120,7 +123,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def _print_step(step: Step) -> None:
     first, *rest = step.text.splitlines() or [""]
-    print(f"{now():%H:%M:%S}  {step.task_id}  {first}", flush=True)
+    label = step.task_id or "*"  # news about AI Taskyard as a whole, like a paused runner
+    print(f"{now():%H:%M:%S}  {label:<6}  {first}", flush=True)
     for line in rest:
         print(f"{'':18}{line}", flush=True)
 
@@ -148,6 +152,15 @@ def _print_summary(store: Store) -> None:
         for row in waiting:
             move = _YOUR_MOVE[row.state].format(id=row.id)
             print(f"  {row.id}  {row.state:<17}  ai-taskyard {move}")
+    _print_paused(store)
+
+
+def _print_paused(store: Store) -> None:
+    paused = store.paused_runners()
+    if paused:
+        print("Paused runners (fix them, then retry a task that uses them):")
+        for runner in paused.values():
+            print(f"  {runner.name}: {runner.reason}")
 
 
 def _plural(count: int, noun: str) -> str:
@@ -166,6 +179,7 @@ class TaskControl:
 
 
 UNFINISHED = tuple(state for state in STATES if state not in FINAL_STATES)
+STOPPABLE = ("preflight", "planning", "working", "checking")
 
 TASK_CONTROLS = {
     "approve": TaskControl(
@@ -196,6 +210,14 @@ TASK_CONTROLS = {
         "a task that isn't finished",
         "Cancelled {id}. It's kept for the record.",
     ),
+    "stop": TaskControl(
+        STOPPABLE,
+        "needs_you",
+        "stopped by you. Its worktree and logs are kept; `ai-taskyard retry {id}` starts it again",
+        "a task that is under way (preflight, planning, working or checking)",
+        "Stopped {id}. If `ai-taskyard run` is working on it, the run stops within a few "
+        "seconds. Its worktree and logs are kept; `ai-taskyard retry {id}` starts it again.",
+    ),
 }
 
 
@@ -208,11 +230,28 @@ def cmd_task_control(args: argparse.Namespace) -> int:
             raise CommandError(
                 f"{row.id} is {row.state}; `{args.command}` only works on {control.works_on}"
             )
+        unpaused: list[str] = []
         if control.to_state == "queued":
-            _check_can_run(row, load_config(workspace))
-        store.set_state(row.id, control.to_state, control.message)
+            config = load_config(workspace)
+            _check_can_run(row, config)
+        if args.command == "retry":  # you've stepped in: AI Taskyard's own retries start afresh
+            store.reset_retries(row.id)
+            unpaused = _unpause_task_runners(store, config)
+        store.set_state(row.id, control.to_state, control.message.format(id=row.id))
     print(control.done.format(id=row.id))
+    for name in unpaused:
+        print(f"Runner {name} is no longer paused.")
     return 0
+
+
+def _unpause_task_runners(store: Store, config: Config) -> list[str]:
+    """A retry means you've fixed what paused the runners this task uses (SPEC.md 6.7)."""
+    setup = load_runner_setup(config.raw)
+    names = []
+    for role in TASK_ROLES:
+        with contextlib.suppress(RunnerConfigError):
+            names.append(setup.runner_for(role).name)
+    return [name for name in dict.fromkeys(names) if store.unpause_runner(name)]
 
 
 def cmd_signoff(args: argparse.Namespace) -> int:
@@ -413,6 +452,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("reject", "reject a task waiting for your OK; it's cancelled"),
         ("retry", "put a task that needs you, or has failed, back in the queue"),
         ("cancel", "cancel a task that isn't finished"),
+        ("stop", "stop a task that is under way; it waits for you, worktree kept"),
     ):
         control = command(name, cmd_task_control, help_text)
         control.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")

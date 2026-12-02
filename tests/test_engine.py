@@ -684,7 +684,7 @@ def test_rate_limits_are_waited_out_and_dont_use_up_attempts(home):
     assert all("attempt 1 of 3" in t for t in starts)
 
 
-def test_a_sign_in_prompt_pauses_the_runner_until_you_retry(home, repo):
+def test_a_sign_in_prompt_pauses_the_runner_until_you_retry(home, repo, run):
     write_config(home, repo, limits="max_workers = 1")
     first, second = add(home), add(home, "Second")
     clock = FakeClock()
@@ -718,6 +718,19 @@ def test_a_sign_in_prompt_pauses_the_runner_until_you_retry(home, repo):
     )
     with Store.open(home) as store:
         assert store.worker_attempts(first, NOT_AN_ATTEMPT) == 0  # it never got to work
+
+    _, out, _ = run_cli(home, run, "run", "--once")
+    assert (
+        f"Paused runners (fix them, then retry a task that uses them):\n  worker-tool: {paused}"
+        in out
+    )
+    _, out, _ = run_cli(home, run, "doctor")
+    assert "FAIL  worker-tool: paused since " in out
+    code, out, _ = run_cli(home, run, "retry", first)
+    assert code == 0
+    assert "Runner worker-tool is no longer paused." in out
+    with Store.open(home) as store:
+        assert store.paused_runners() == {}
 
 
 def test_a_worker_that_does_nothing_at_startup_pauses_its_runner(home):
@@ -792,6 +805,50 @@ def test_the_worker_gets_at_most_max_worker_attempts(home, repo):
     assert last_reason(home, task_id).endswith("; the worker has used up its attempts (2 of 2)")
 
 
+def test_your_retry_starts_the_count_again_in_the_same_worktree(home, repo, run):
+    write_config(home, repo, limits="max_worker_attempts = 1")
+    task_id = add(home)
+    runner_setup, worker, _ = setup(
+        [commits({"a.txt": "first"}, report=""), commits({"b.txt": "second"})], [verdict()]
+    )
+    run_engine(home, runner_setup)
+    assert task_state(home, task_id) == "needs_you"  # no report, and no attempts left
+    code, _, _ = run_cli(home, run, "retry", task_id)
+    assert code == 0
+    run_engine(home, runner_setup)
+    assert task_state(home, task_id) == "done"
+    branch = f"ai-taskyard/{task_id}"
+    assert git("show", f"{branch}:a.txt", cwd=repo) == "first"  # the first attempt's work kept
+    assert git("show", f"{branch}:b.txt", cwd=repo) == "second"
+    # The second run is told why the first one failed.
+    assert "None. This is a fresh start." in worker.requests[0].prompt
+    second = worker.requests[1].prompt
+    assert "## The evidence check failed round 1" in second
+    assert "- the worker didn't write a report (.task/report.md)" in second
+
+
+def test_stop_halts_a_running_task_and_keeps_its_worktree(home, run):
+    task_id = add(home)
+    runner_setup, *_ = hanging_worker()
+    with Store.open(home) as store:
+        engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
+        engine.tick()
+        assert store.get_task(task_id).state == "working"
+        code, out, _ = run_cli(home, run, "stop", task_id)
+        assert code == 0
+        assert out.startswith(f"Stopped {task_id}.")
+        engine.tick()
+        assert engine.jobs == {}
+        assert store.jobs() == []
+        assert store.get_task(task_id).state == "needs_you"
+    assert (home / "worktrees" / task_id).is_dir()
+    assert last_reason(home, task_id) == (
+        f"stopped by you. Its worktree and logs are kept; `ai-taskyard retry {task_id}` starts it "
+        "again"
+    )
+    code, _, err = run_cli(home, run, "stop", task_id)
+    assert code == 1
+    assert "`stop` only works on a task that is under way" in err
 
 
 def test_a_full_disk_pauses_new_work(home):

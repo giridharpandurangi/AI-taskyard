@@ -6,12 +6,13 @@ Plain code, no AI. Each check reports ok, a warning, or a problem.
 from __future__ import annotations
 
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ai_taskyard.config import Config, ConfigError, load_config
 from ai_taskyard.runners import RunnerSetup, load_runner_setup
-from ai_taskyard.store import WORKSPACE_DIRS, Store, WorkspaceError
+from ai_taskyard.store import WORKSPACE_DIRS, PausedRunner, Store, WorkspaceError
 from ai_taskyard.worktrees import branch_exists, git_version, is_repo
 
 OK, WARN, FAIL = "ok", "warn", "fail"
@@ -44,7 +45,8 @@ def run_doctor(workspace: Path) -> list[Section]:
     ws = Section("Workspace")
     sections.append(ws)
     try:
-        Store.open(workspace).close()
+        with Store.open(workspace) as store:
+            paused = store.paused_runners()
     except WorkspaceError as exc:
         ws.fail(str(exc))
         return sections
@@ -66,7 +68,7 @@ def run_doctor(workspace: Path) -> list[Section]:
     sections.append(_check_git())
     sections.append(_check_projects(config))
     setup = load_runner_setup(config.raw)
-    sections.append(_check_runners(setup))
+    sections.append(_check_runners(setup, paused))
     sections.append(_check_roles(setup))
     sections.append(_check_intake(workspace, config))
     return sections
@@ -102,7 +104,7 @@ def _check_projects(config: Config) -> Section:
     return section
 
 
-def _check_runners(setup: RunnerSetup) -> Section:
+def _check_runners(setup: RunnerSetup, paused: Mapping[str, PausedRunner]) -> Section:
     section = Section("Runners")
     for problem in setup.problems:
         if not problem.startswith("[roles]"):
@@ -113,6 +115,11 @@ def _check_runners(setup: RunnerSetup) -> Section:
     for name, runner in setup.runners.items():
         result = runner.check()
         note = "" if name in used else " (not used by any role)"
+        if name in paused:
+            section.fail(
+                f"{name}: paused since {paused[name].since[:16].replace('T', ' ')}: "
+                f"{paused[name].reason}. Fix it, then `ai-taskyard retry` a task that uses it"
+            )
         if result.ok:
             section.ok(f"{name}: {result.message}{note}")
         else:
