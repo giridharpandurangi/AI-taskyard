@@ -2,17 +2,19 @@
 
 import json
 import sys
+import time
 from datetime import datetime
 
 import pytest
 
 from ai_taskyard.config import load_config
+from ai_taskyard.failures import NOT_AN_ATTEMPT
 from ai_taskyard.intake.cli_input import add_from_cli
 from ai_taskyard.loop import Engine, free_slots, next_in_queue
 from ai_taskyard.runlock import RunLock
 from ai_taskyard.runners import RunnerSetup
 from ai_taskyard.runners.base import REQUIRED_ROLES, CheckResult, RunRequest
-from ai_taskyard.runners.fake import FakeReply, FakeRunner
+from ai_taskyard.runners.fake import FakeClock, FakeReply, FakeRunner
 from ai_taskyard.store import Store
 from ai_taskyard.worktrees import branch_commit, branch_exists
 from gitrepo import TEST_IDENTITY, git, make_repo
@@ -39,6 +41,19 @@ trusted = true
 
 [intake.folder]
 enabled = false
+
+[runners.worker-tool]
+type = "fake"
+
+[runners.verifier-tool]
+type = "fake"
+
+[roles]
+orchestrator = "worker-tool"
+worker = "worker-tool"
+verifier = "verifier-tool"
+librarian = "worker-tool"
+splitter = "worker-tool"
 
 [limits]
 {limits}
@@ -105,13 +120,16 @@ def verdict(result: str = "pass", met: bool = True, raw: str | None = None):
     return FakeReply(output="checked it", action=act)
 
 
-def setup(worker_replies=(), verifier_replies=(), worker_check=True):
+def setup(worker_replies=(), verifier_replies=(), worker_check=True, clock=None, patterns=()):
+    timing = {"clock": clock, "sleep": clock.sleep} if clock else {}
     worker = FakeRunner(
         "worker-tool",
         worker_replies,
         check_result=CheckResult(worker_check, "1.0" if worker_check else "no answer"),
+        startup_patterns=patterns,
+        **timing,
     )
-    verifier = FakeRunner("verifier-tool", verifier_replies)
+    verifier = FakeRunner("verifier-tool", verifier_replies, **timing)
     roles = {role: "worker-tool" for role in REQUIRED_ROLES}
     roles["verifier"] = "verifier-tool"
     runner_setup = RunnerSetup(
@@ -125,11 +143,25 @@ def add(home, title="Fix the greeting", **kwargs) -> str:
         return add_from_cli(store, load_config(home), title=title, project="app", **kwargs).id
 
 
-def run_engine(home, runner_setup, **kwargs) -> Engine:
+def run_engine(home, runner_setup, clock=None, poll_s=0.01, **kwargs) -> Engine:
+    """`run --once`. With a FakeClock, waits take no real time."""
+    if clock:
+        kwargs["clock"] = clock
     with Store.open(home) as store:
         engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0, **kwargs)
-        engine.run_until_idle(poll_s=0.01)
+        engine.run_until_idle(poll_s=poll_s, sleep=sleeper(clock))
         return engine
+
+
+def sleeper(clock):
+    if clock is None:
+        return time.sleep
+
+    def sleep(seconds):
+        clock.advance(seconds)
+        time.sleep(0.002)  # let test runs (real processes) get on meanwhile
+
+    return sleep
 
 
 def task_state(home, task_id) -> str:
@@ -140,6 +172,21 @@ def task_state(home, task_id) -> str:
 def last_reason(home, task_id) -> str:
     with Store.open(home) as store:
         return [e.message for e in store.events(task_id) if e.kind == "state"][-1]
+
+
+def reasons(home, task_id) -> list[str]:
+    with Store.open(home) as store:
+        return [e.message for e in store.events(task_id) if e.kind == "state"]
+
+
+def check_detail(home, task_id, kind, round_=1) -> str:
+    with Store.open(home) as store:
+        return next(c.detail for c in store.checks_for(task_id, round_) if c.kind == kind)
+
+
+def nothing_done():
+    """A worker that exits fine but changes nothing and writes no report."""
+    return FakeReply(output="done, I think")
 
 
 # --- the happy path --------------------------------------------------------------------------
@@ -218,29 +265,29 @@ def test_your_done_when_items_reach_the_verifier(home, tmp_path):
 
 def test_no_commits_fails_the_evidence_check(home):
     task_id = add(home)
-    runner_setup, *_ = setup([commits({}, report="Did nothing")], [])
+    runner_setup, *_ = setup([commits({}, report="Did nothing"), nothing_done()], [])
     run_engine(home, runner_setup)
     assert task_state(home, task_id) == "needs_you"
-    assert "no commits on the task branch" in last_reason(home, task_id)
+    assert "no commits on the task branch" in check_detail(home, task_id, "evidence")
 
 
 def test_missing_report_fails_the_evidence_check(home):
     task_id = add(home)
-    runner_setup, *_ = setup([commits({"a.txt": "a"}, report="")], [])
+    runner_setup, *_ = setup([commits({"a.txt": "a"}, report=""), nothing_done()], [])
     run_engine(home, runner_setup)
-    assert "didn't write a report" in last_reason(home, task_id)
+    assert "didn't write a report" in check_detail(home, task_id, "evidence")
 
 
 def test_forbidden_paths_and_secrets_fail_the_evidence_check(home):
     task_id = add(home)
     key = "AKIA" + "ABCDEFGHIJKLMNOP"
     files = {"secrets/prod.txt": "x", "config.py": f'AWS_KEY = "{key}"\n'}
-    runner_setup, *_ = setup([commits(files)], [])
+    runner_setup, *_ = setup([commits(files), nothing_done()], [])
     run_engine(home, runner_setup)
-    reason = last_reason(home, task_id)
-    assert "it changes secrets/prod.txt, which is off limits ('secrets/')" in reason
-    assert "config.py line 1 looks like it contains a secret (AWS access key)" in reason
-    assert key not in reason
+    detail = check_detail(home, task_id, "evidence")
+    assert "it changes secrets/prod.txt, which is off limits ('secrets/')" in detail
+    assert "config.py line 1 looks like it contains a secret (AWS access key)" in detail
+    assert all(key not in reason for reason in reasons(home, task_id))
 
 
 def test_worker_questions_wait_for_you(home):
@@ -256,26 +303,47 @@ def test_worker_questions_wait_for_you(home):
     assert "Which greeting" in (home / "tasks" / task_id / "questions.md").read_text()
 
 
-def test_a_crashed_worker_waits_for_you(home):
+def test_a_crashed_worker_is_tried_again_once_then_waits_for_you(home):
     task_id = add(home)
-    runner_setup, *_ = setup([FakeReply(output="boom: out of memory", exit_code=3)], [])
-    run_engine(home, runner_setup)
+    clock = FakeClock()
+    crash = FakeReply(output="boom: out of memory", exit_code=3)
+    runner_setup, worker, _ = setup([crash, crash], [], clock=clock)
+    started = clock()
+    engine = run_engine(home, runner_setup, clock=clock)
+    assert len(worker.requests) == 2
+    assert clock() - started >= 60  # a short wait before the second try
+    assert (
+        "the worker failed; trying again in 1 min (the tool stopped with an error (exit code 3))"
+        in [step.text for step in engine.steps]
+    )
     reason = last_reason(home, task_id)
-    assert "the worker run failed: the tool stopped with an error (exit code 3)" in reason
+    assert reason.startswith(
+        "the worker failed twice in a row: the tool stopped with an error (exit code 3)"
+    )
     assert "boom: out of memory" in reason
 
 
-def test_a_retry_carries_on_in_the_same_worktree(home, repo):
+def test_a_worker_that_crashes_once_carries_on(home):
+    task_id = add(home)
+    clock = FakeClock()
+    crash = FakeReply(output="boom", exit_code=3)
+    runner_setup, worker, _ = setup([crash, commits({"a.txt": "a"})], [verdict()], clock=clock)
+    run_engine(home, runner_setup, clock=clock)
+    assert task_state(home, task_id) == "done"
+    assert len(worker.requests) == 2
+
+
+def test_a_failed_evidence_check_goes_straight_back_to_the_worker(home, repo):
     task_id = add(home)
     runner_setup, worker, _ = setup(
         [commits({"a.txt": "first"}, report=""), commits({"b.txt": "second"})], [verdict()]
     )
     run_engine(home, runner_setup)
-    assert task_state(home, task_id) == "needs_you"  # no report the first time
-    with Store.open(home) as store:
-        store.set_state(task_id, "queued", "retry")
-    run_engine(home, runner_setup)
     assert task_state(home, task_id) == "done"
+    assert (
+        "the evidence check failed: the worker didn't write a report (.task/report.md); back to "
+        "the worker with what failed (attempt 2 of 3)" in reasons(home, task_id)
+    )
     branch = f"ai-taskyard/{task_id}"
     assert git("show", f"{branch}:a.txt", cwd=repo) == "first"  # the first attempt's work kept
     assert git("show", f"{branch}:b.txt", cwd=repo) == "second"
@@ -289,19 +357,38 @@ def test_a_retry_carries_on_in_the_same_worktree(home, repo):
 # --- verifier problems -----------------------------------------------------------------------
 
 
-def test_a_failing_verdict_waits_for_you(home):
+def test_a_first_verifier_fail_goes_straight_back_to_the_worker(home):
     task_id = add(home)
-    runner_setup, *_ = setup([commits({"a.txt": "a"})], [verdict("fail", met=False)])
+    runner_setup, worker, _ = setup(
+        [commits({"a.txt": "a"}), commits({"a.txt": "b"})], [verdict("fail", met=False), verdict()]
+    )
+    run_engine(home, runner_setup)
+    assert task_state(home, task_id) == "done"
+    back = [r for r in reasons(home, task_id) if r.startswith("the verifier failed the work")]
+    assert back == [
+        "the verifier failed the work (verdict-1.json): The change does what the task asks.; No "
+        "test fails that wasn't already failing before the change.; back to the worker with what "
+        "failed (attempt 2 of 3)"
+    ]
+    saved = json.loads((home / "tasks" / task_id / "verdict-1.json").read_text())
+    assert saved["result"] == "fail"
+    second = worker.requests[1].prompt  # the verdict reaches the worker
+    assert "## The verifier failed round 1" in second
+    assert "- Not met: The change does what the task asks.\n  Evidence: checked" in second
+
+
+def test_a_second_verifier_fail_waits_for_you(home):
+    task_id = add(home)
+    fail = verdict("fail", met=False)
+    runner_setup, worker, _ = setup(
+        [commits({"a.txt": "a"}), commits({"a.txt": "b"})], [fail, fail]
+    )
     run_engine(home, runner_setup)
     assert task_state(home, task_id) == "needs_you"
     reason = last_reason(home, task_id)
-    assert "the verifier failed the work (verdict-1.json)" in reason
-    assert "The change does what the task asks." in reason
-    saved = json.loads((home / "tasks" / task_id / "verdict-1.json").read_text())
-    assert saved["result"] == "fail"
-    notes = (home / "tasks" / task_id / "notes.md").read_text()  # for the worker's next run
-    assert "## The verifier failed round 1" in notes
-    assert "- Not met: The change does what the task asks.\n  Evidence: checked" in notes
+    assert reason.startswith("the verifier failed the work (verdict-2.json)")
+    assert reason.endswith("; it failed this check before")
+    assert len(worker.requests) == 2
 
 
 def test_an_unreadable_verdict_is_asked_for_again(home):
@@ -459,8 +546,14 @@ def test_ctrl_c_stops_workers_and_says_how_to_go_on(home):
     with Store.open(home) as store:
         engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
         engine.run_forever(sleep=interrupt)
-    assert task_state(home, task_id) == "needs_you"
-    assert f"`ai-taskyard retry {task_id}` starts it again" in last_reason(home, task_id)
+    assert task_state(home, task_id) == "queued"  # it carries on with the next `run`
+    assert last_reason(home, task_id) == (
+        "AI Taskyard was stopped (Ctrl-C) while the worker was running; back in the queue "
+        "(1 of 3 worker attempts used)"
+    )
+    log = (home / "tasks" / task_id / "runs" / "0001-worker.log").read_text()
+    assert "failure: interrupted" in log
+    assert "stopped by AI Taskyard: the worker was cut short: AI Taskyard was stopped" in log
 
 
 def test_a_restart_finds_what_a_crash_interrupted(home):
@@ -472,9 +565,16 @@ def test_a_restart_finds_what_a_crash_interrupted(home):
     with Store.open(home) as store:
         engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
         engine.recover()
-        assert store.get_task(task_id).state == "needs_you"
-        assert "interrupted" in last_reason(home, task_id)
+        assert store.get_task(task_id).state == "queued"
+        assert last_reason(home, task_id) == (
+            "interrupted: AI Taskyard stopped while the worker was running; back in the queue "
+            "(1 of 3 worker attempts used)"
+        )
         assert store.jobs() == []
+        assert store.worker_attempts(task_id) == 1  # it counts as an attempt
+    log = (home / "tasks" / task_id / "runs" / "0001-worker.log").read_text()
+    assert "runner: worker-tool" in log
+    assert "failure: interrupted" in log
 
 
 def test_a_silent_runner_makes_the_task_wait(home):
@@ -548,3 +648,206 @@ def test_run_once_command_prints_steps_and_a_summary(home, run, repo):
     assert branch_exists(repo, "ai-taskyard/T-0001")
     assert branch_commit(repo, "main")
     assert TEST_IDENTITY  # the helper's identity is what commits in these tests
+
+
+# --- failure handling and the watcher (M5) ---------------------------------------------------
+
+
+def steps_text(engine) -> list[str]:
+    return [step.text for step in engine.steps]
+
+
+def notes(home, task_id) -> list[str]:
+    with Store.open(home) as store:
+        return [e.message for e in store.events(task_id) if e.kind == "note"]
+
+
+def test_rate_limits_are_waited_out_and_dont_use_up_attempts(home):
+    task_id = add(home)
+    clock = FakeClock()
+    limited = FakeReply(output="429 Too Many Requests", exit_code=1, failure_kind="rate_limit")
+    runner_setup, worker, _ = setup(
+        [limited, limited, commits({"a.txt": "a"})], [verdict()], clock=clock
+    )
+    started = clock()
+    engine = run_engine(home, runner_setup, clock=clock)
+    assert task_state(home, task_id) == "done"
+    assert clock() - started >= 60 + 120  # waits that double
+    texts = steps_text(engine)
+    assert (
+        "the worker hit a rate limit; trying again in 1 min (the tool hit a rate limit (exit "
+        "code 1))" in texts
+    )
+    assert any(t.startswith("the worker hit a rate limit; trying again in 2 min") for t in texts)
+    starts = [t for t in texts if t.startswith("worker started")]
+    assert len(starts) == 3
+    assert all("attempt 1 of 3" in t for t in starts)
+
+
+def test_a_sign_in_prompt_pauses_the_runner_until_you_retry(home, repo):
+    write_config(home, repo, limits="max_workers = 1")
+    first, second = add(home), add(home, "Second")
+    clock = FakeClock()
+    stuck = FakeReply(output="Welcome!\nPlease sign in to continue.", hang=True, quiet_after_s=0)
+    runner_setup, worker, _ = setup([stuck], [], clock=clock, patterns=["sign in"])
+    engine = run_engine(home, runner_setup, clock=clock, poll_s=10)
+
+    assert len(worker.requests) == 1
+    assert task_state(home, first) == "needs_you"
+    reason = last_reason(home, first)
+    assert reason.startswith(
+        "the worker's runner worker-tool got stuck at a sign-in, trust or permission prompt, or "
+        "did nothing, so it's paused for every task. Fix it (`ai-taskyard doctor` helps), then "
+        f"`ai-taskyard retry {first}`."
+    )
+    assert 'the tool showed "sign in" and has waited there since' in reason
+    assert 'watcher: the worker showed "sign in" and has waited there since; stopped it' in notes(
+        home, first
+    )
+    log = (home / "tasks" / first / "runs" / "0001-worker.log").read_text()
+    assert "failure: startup" in log
+    # The other task doesn't start on the paused runner: it waits for you too.
+    assert task_state(home, second) == "needs_you"
+    assert "paused until you fix it: worker-tool" in last_reason(home, second)
+    paused = (
+        "it got stuck at a sign-in, trust or permission prompt, or did nothing (T-0001's "
+        "worker run)"
+    )
+    assert f"paused runner worker-tool: {paused}. Tasks that use it wait for you." in steps_text(
+        engine
+    )
+    with Store.open(home) as store:
+        assert store.worker_attempts(first, NOT_AN_ATTEMPT) == 0  # it never got to work
+
+
+def test_a_worker_that_does_nothing_at_startup_pauses_its_runner(home):
+    task_id = add(home)
+    clock = FakeClock()
+    runner_setup, *_ = setup([FakeReply(silent=True, hang=True)], [], clock=clock)
+    run_engine(home, runner_setup, clock=clock, poll_s=10)
+    reason = last_reason(home, task_id)
+    assert "so it's paused for every task" in reason
+    assert reason.endswith("the tool printed nothing and changed no file in its first 120 seconds")
+
+
+def test_a_lost_login_pauses_the_runner(home):
+    task_id = add(home)
+    clock = FakeClock()
+    reply = FakeReply(output="Error: 401 Unauthorized", exit_code=1, failure_kind="auth")
+    runner_setup, worker, _ = setup([reply], [], clock=clock)
+    run_engine(home, runner_setup, clock=clock)
+    assert len(worker.requests) == 1  # not retried: only you can sign in
+    assert last_reason(home, task_id).startswith(
+        "the worker's runner worker-tool isn't signed in, or its login expired, so it's paused"
+    )
+    with Store.open(home) as store:
+        assert list(store.paused_runners()) == ["worker-tool"]
+
+
+def test_a_stalled_worker_is_stopped_and_waits_for_you(home):
+    task_id = add(home)
+    clock = FakeClock()
+    quiet = FakeReply(output="thinking...", hang=True, quiet_after_s=60)
+    runner_setup, *_ = setup([quiet], [], clock=clock)
+    started = clock()
+    run_engine(home, runner_setup, clock=clock, poll_s=30)
+    assert task_state(home, task_id) == "needs_you"
+    assert last_reason(home, task_id).startswith(
+        "the worker run failed: the tool stalled: no output and no file change for 10 minutes"
+    )
+    assert clock() - started >= 60 + 600
+    assert (
+        "watcher: the worker stalled: no output and no file change for 10 minutes; stopped "
+        "it" in notes(home, task_id)
+    )
+    with Store.open(home) as store:
+        assert store.paused_runners() == {}  # a stall isn't the runner's fault
+
+
+def test_a_crashed_verifier_is_run_again_on_the_same_round(home):
+    task_id = add(home)
+    clock = FakeClock()
+    runner_setup, worker, verifier = setup(
+        [commits({"a.txt": "a"})],
+        [FakeReply(output="segfault", exit_code=139), verdict()],
+        clock=clock,
+    )
+    run_engine(home, runner_setup, clock=clock)
+    assert task_state(home, task_id) == "done"
+    assert len(verifier.requests) == 2
+    assert len(worker.requests) == 1
+    with Store.open(home) as store:
+        assert store.latest_round(task_id) == 1
+
+
+def test_the_worker_gets_at_most_max_worker_attempts(home, repo):
+    write_config(home, repo, limits="max_worker_attempts = 2")
+    task_id = add(home)
+    runner_setup, worker, _ = setup(
+        [commits({"a.txt": "a"}, report=""), commits({"b.txt": "b"})], [verdict("fail", met=False)]
+    )
+    run_engine(home, runner_setup)
+    assert len(worker.requests) == 2
+    assert task_state(home, task_id) == "needs_you"
+    assert last_reason(home, task_id).endswith("; the worker has used up its attempts (2 of 2)")
+
+
+
+
+def test_a_full_disk_pauses_new_work(home):
+    task_id = add(home)
+    runner_setup, worker, _ = setup([commits({"a.txt": "a"})], [verdict()])
+    free = {"bytes": 500 * 1024**2}
+
+    def disk_free(path):
+        return free["bytes"]
+
+    engine = run_engine(home, runner_setup, disk_free=disk_free)
+    assert task_state(home, task_id) == "queued"
+    assert worker.requests == []
+    assert "new work is paused: only 0.5 GB free on the workspace's disk (need 1 GB)" in (
+        steps_text(engine)
+    )
+    free["bytes"] = 50 * 1024**3
+    run_engine(home, runner_setup, disk_free=disk_free)
+    assert task_state(home, task_id) == "done"
+
+
+def test_a_full_disk_sends_a_task_about_to_start_to_you(home):
+    task_id = add(home)
+    with Store.open(home) as store:
+        store.set_state(task_id, "preflight", "checking")
+        store.set_state(task_id, "planning", "ready")
+        engine = Engine(
+            store, load_config(home), setup=setup()[0], settle_seconds=0, disk_free=lambda p: 0
+        )
+        engine.tick()
+        assert store.get_task(task_id).state == "needs_you"
+    assert last_reason(home, task_id) == (
+        "only 0.0 GB free on the workspace's disk (need 1 GB). Free some space, then "
+        f"`ai-taskyard retry {task_id}`."
+    )
+
+
+def test_a_restart_during_the_checks_checks_again(home):
+    task_id = add(home)
+    runner_setup, worker, verifier = setup(
+        [commits({"a.txt": "a"})], [FakeReply(hang=True), verdict()]
+    )
+    with Store.open(home) as store:
+        engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
+        for _ in range(20):
+            engine.tick()
+            if task_id in engine.jobs and engine.jobs[task_id].kind == "verifier":
+                break
+        assert engine.jobs[task_id].kind == "verifier"
+        # the process dies here: no stop, no clean-up
+    run_engine(home, runner_setup)
+    assert task_state(home, task_id) == "done"
+    assert len(worker.requests) == 1
+    assert len(verifier.requests) == 2
+    assert (
+        "interrupted: AI Taskyard stopped while the verifier was running; its checks start again"
+        in notes(home, task_id)
+    )
+    assert list((home / "worktrees").iterdir()) == []  # the abandoned verifier copy is gone

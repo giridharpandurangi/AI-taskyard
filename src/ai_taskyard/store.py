@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -19,7 +19,7 @@ from ai_taskyard.models import (
     format_task_id,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Folders inside the workspace (SPEC.md 9.2).
 WORKSPACE_DIRS = ("inbox", "inbox/processed", "tasks", "worktrees", "knowledge", "daily")
@@ -122,6 +122,21 @@ _MIGRATIONS: dict[int, list[str]] = {
             started TEXT NOT NULL
         )""",
     ],
+    4: [
+        # Which runner a job uses, so a run cut short by a crash can still be recorded.
+        "ALTER TABLE jobs ADD COLUMN runner TEXT NOT NULL DEFAULT ''",
+        # AI Taskyard's own retries of a task are counted from these points on (the runs
+        # table's seq and the checks' round). `ai-taskyard retry` moves them on.
+        "ALTER TABLE tasks ADD COLUMN retries_from_run INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE tasks ADD COLUMN retries_from_round INTEGER NOT NULL DEFAULT 0",
+        # Runners stopped for every task until you fix them (SPEC.md 6.7): a sign-in, trust or
+        # permission prompt, an expired login, or a missing tool.
+        """CREATE TABLE IF NOT EXISTS paused_runners (
+            name   TEXT PRIMARY KEY,
+            reason TEXT NOT NULL,
+            since  TEXT NOT NULL
+        )""",
+    ],
 }
 
 
@@ -202,6 +217,23 @@ class CheckRecord:
     passed: bool
     detail: str
     at: str
+
+
+@dataclass
+class JobRecord:
+    """An AI run or test run recorded as in progress."""
+
+    task_id: str
+    kind: str  # worker | verifier | tests
+    started: str
+    runner: str  # empty for tests
+
+
+@dataclass
+class PausedRunner:
+    name: str
+    reason: str
+    since: str
 
 
 @dataclass
@@ -528,6 +560,41 @@ class Store:
         row = self._db.execute("SELECT COUNT(*) FROM runs WHERE task_id = ?", (task_id,)).fetchone()
         return int(row[0])
 
+    def worker_attempts(self, task_id: str, not_counted: Iterable[str] = ()) -> int:
+        """Worker runs since you last retried the task, leaving out the failure kinds listed
+        (runs where the tool never got to work, like a rate limit)."""
+        skip = tuple(not_counted)
+        marks = ",".join("?" * len(skip))
+        query = (
+            "SELECT COUNT(*) FROM runs WHERE task_id = ? AND role = 'worker' AND seq > "
+            "(SELECT retries_from_run FROM tasks WHERE id = ?)"
+        )
+        if skip:
+            query += f" AND (failure_kind IS NULL OR failure_kind NOT IN ({marks}))"
+        row = self._db.execute(query, (task_id, task_id, *skip)).fetchone()
+        return int(row[0])
+
+    def failed_checks(self, task_id: str, kind: str) -> int:
+        """How many rounds of one check failed since you last retried the task."""
+        row = self._db.execute(
+            "SELECT COUNT(DISTINCT round) FROM checks WHERE task_id = ? AND kind = ? AND passed = 0"
+            " AND round > (SELECT retries_from_round FROM tasks WHERE id = ?)",
+            (task_id, kind, task_id),
+        ).fetchone()
+        return int(row[0])
+
+    def reset_retries(self, task_id: str) -> None:
+        """Start counting AI Taskyard's own retries afresh: you've stepped in."""
+        with self._transaction():
+            self._state_of(task_id)
+            self._db.execute(
+                "UPDATE tasks SET"
+                " retries_from_run = (SELECT COALESCE(MAX(seq), 0) FROM runs WHERE task_id = ?),"
+                " retries_from_round = (SELECT COALESCE(MAX(round), 0) FROM checks"
+                " WHERE task_id = ?) WHERE id = ?",
+                (task_id, task_id, task_id),
+            )
+
     def worker_runs(self, task_id: str) -> int:
         row = self._db.execute(
             "SELECT COUNT(*) FROM runs WHERE task_id = ? AND role = 'worker'", (task_id,)
@@ -633,21 +700,40 @@ class Store:
         ).fetchone()
         return int(row[0])
 
-    def start_job(self, task_id: str, kind: str) -> None:
+    def start_job(self, task_id: str, kind: str, runner: str = "") -> None:
         with self._transaction():
             self._db.execute(
-                "INSERT OR REPLACE INTO jobs (task_id, kind, started) VALUES (?, ?, ?)",
-                (task_id, kind, now().isoformat()),
+                "INSERT OR REPLACE INTO jobs (task_id, kind, started, runner) VALUES (?, ?, ?, ?)",
+                (task_id, kind, now().isoformat(), runner),
             )
 
     def end_job(self, task_id: str) -> None:
         with self._transaction():
             self._db.execute("DELETE FROM jobs WHERE task_id = ?", (task_id,))
 
-    def jobs(self) -> list[tuple[str, str, str]]:
-        """(task, kind, started) for every job recorded as running."""
-        rows = self._db.execute("SELECT task_id, kind, started FROM jobs ORDER BY started")
-        return [(r[0], r[1], r[2]) for r in rows.fetchall()]
+    def jobs(self) -> list[JobRecord]:
+        """Every job recorded as running."""
+        rows = self._db.execute("SELECT task_id, kind, started, runner FROM jobs ORDER BY started")
+        return [JobRecord(*row) for row in rows.fetchall()]
+
+    # --- paused runners -------------------------------------------------------------------------
+
+    def pause_runner(self, name: str, reason: str) -> None:
+        with self._transaction():
+            self._db.execute(
+                "INSERT OR REPLACE INTO paused_runners (name, reason, since) VALUES (?, ?, ?)",
+                (name, reason, now().isoformat()),
+            )
+
+    def unpause_runner(self, name: str) -> bool:
+        """Returns True if the runner was paused."""
+        with self._transaction():
+            cursor = self._db.execute("DELETE FROM paused_runners WHERE name = ?", (name,))
+        return cursor.rowcount > 0
+
+    def paused_runners(self) -> dict[str, PausedRunner]:
+        rows = self._db.execute("SELECT name, reason, since FROM paused_runners ORDER BY name")
+        return {row[0]: PausedRunner(*row) for row in rows.fetchall()}
 
     def set_risk(self, task_id: str, risk: str, reason: str) -> None:
         """Change a task's risk level, in state.db and in its task.md, and record why."""

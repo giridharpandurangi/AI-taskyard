@@ -14,6 +14,7 @@ from ai_taskyard.store import (
     TaskNotFound,
     TaskWork,
     WorkspaceError,
+    now,
 )
 
 
@@ -192,6 +193,8 @@ def test_upgrades_a_version_1_workspace(tmp_path):
         assert store.get_task("T-0001").title == "Old task"
         assert store.bump_preflight_tries("T-0001") == 1
         assert store.usage_on(date(2026, 12, 1)).runs == 0
+        assert store.worker_attempts("T-0001") == 0  # version 4's columns are in place
+        assert store.paused_runners() == {}
     raw = sqlite3.connect(home / "state.db")
     assert raw.execute("SELECT value FROM meta").fetchone()[0] == str(SCHEMA_VERSION)
     raw.close()
@@ -279,8 +282,10 @@ def test_checks_by_round(store):
 
 def test_jobs(store):
     task = add(store)
-    store.start_job(task.id, "worker")
-    assert [(t, k) for t, k, _ in store.jobs()] == [(task.id, "worker")]
+    store.start_job(task.id, "worker", "standard")
+    assert [(j.task_id, j.kind, j.runner) for j in store.jobs()] == [
+        (task.id, "worker", "standard")
+    ]
     store.end_job(task.id)
     assert store.jobs() == []
 
@@ -310,3 +315,58 @@ def test_record_run_returns_its_number(store):
     assert store.record_run(**fields) == 1
     assert store.record_run(**fields) == 2
     assert store.worker_runs(task.id) == 2
+
+
+def record(store, task_id, role="worker", failure_kind=None):
+    store.record_run(
+        task_id=task_id,
+        role=role,
+        runner="standard",
+        started=now(),
+        duration_s=1.0,
+        exit_code=0 if failure_kind is None else 1,
+        failure_kind=failure_kind,
+        cost=None,
+    )
+
+
+def test_worker_attempts_count_from_your_last_retry(store):
+    task = add(store)
+    record(store, task.id)
+    record(store, task.id, failure_kind="crash")
+    record(store, task.id, failure_kind="rate_limit")  # the tool never got to work
+    record(store, task.id, role="verifier")
+    assert store.worker_attempts(task.id) == 3
+    assert store.worker_attempts(task.id, not_counted=("rate_limit", "auth")) == 2
+    store.reset_retries(task.id)
+    assert store.worker_attempts(task.id) == 0
+    record(store, task.id)
+    assert store.worker_attempts(task.id, not_counted=("rate_limit",)) == 1
+
+
+def test_failed_checks_count_rounds_from_your_last_retry(store):
+    task = add(store)
+    store.add_check(task.id, 1, "evidence", False, "no report")
+    store.add_check(task.id, 2, "evidence", True, "")
+    store.add_check(task.id, 2, "verifier", False, "not met")
+    store.add_check(task.id, 3, "evidence", False, "no commits")
+    assert store.failed_checks(task.id, "evidence") == 2
+    assert store.failed_checks(task.id, "verifier") == 1
+    assert store.failed_checks(task.id, "tests") == 0
+    store.reset_retries(task.id)
+    assert store.failed_checks(task.id, "evidence") == 0
+    store.add_check(task.id, 4, "evidence", False, "no report")
+    assert store.failed_checks(task.id, "evidence") == 1
+
+
+def test_paused_runners(store):
+    assert store.paused_runners() == {}
+    store.pause_runner("standard", "it asked to sign in")
+    store.pause_runner("other", "not installed")
+    store.pause_runner("standard", "its login expired")  # the latest reason wins
+    paused = store.paused_runners()
+    assert sorted(paused) == ["other", "standard"]
+    assert paused["standard"].reason == "its login expired"
+    assert store.unpause_runner("standard")
+    assert not store.unpause_runner("standard")
+    assert sorted(store.paused_runners()) == ["other"]

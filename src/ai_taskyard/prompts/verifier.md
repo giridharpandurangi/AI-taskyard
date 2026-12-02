@@ -34,6 +34,9 @@ $baseline
 
 ## Checks to run yourself
 
+First write one line to `.task/progress.md` saying what you're about to check. AI Taskyard
+reads that file to see the work is moving.
+
 $commands
 
 Run them in this folder and judge from their real output. A test that was already failing

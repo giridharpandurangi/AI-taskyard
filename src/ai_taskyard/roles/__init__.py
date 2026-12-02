@@ -6,14 +6,15 @@ raw output of every AI run to the task's `runs/` folder.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from ai_taskyard.models import Task
 from ai_taskyard.redact import redact
-from ai_taskyard.runners.base import RunHandle, RunResult
-from ai_taskyard.store import Store
+from ai_taskyard.runners.base import FailureKind, RunHandle, RunResult
+from ai_taskyard.store import Store, now
 
 
 @dataclass
@@ -26,6 +27,10 @@ class ActiveRun:
     handle: RunHandle
     started: datetime
     workdir: Path
+    # Set when AI Taskyard stops the run on purpose, e.g. the watcher found it stalled: what
+    # the run is recorded as instead of "stopped", and why (reads after "the worker").
+    stop_reason: str | None = None
+    stop_detail: str = ""
 
 
 def read_task(store: Store, task_id: str) -> Task:
@@ -46,37 +51,70 @@ def quoted(text: str) -> str:
 def finish_run(store: Store, run: ActiveRun) -> tuple[RunResult, Path]:
     """Wait for the run's result, record it, and save its output. Returns the result and log."""
     result = run.handle.result()
+    if run.stop_reason and result.failure_kind == FailureKind.STOPPED:
+        result = dataclasses.replace(result, failure_kind=run.stop_reason)
     store.end_job(run.task_id)
+    log = _record(
+        store, run.task_id, run.role, run.runner_name, run.started, result, run.stop_detail
+    )
+    return result, log
+
+
+def record_interrupted(
+    store: Store, task_id: str, role: str, runner_name: str, started: datetime
+) -> Path:
+    """Record a run that was cut short because AI Taskyard itself stopped (a crash or reboot).
+    Its output is lost; the tool's own changes, if any, are still in the worktree."""
+    result = RunResult(
+        exit_code=None,
+        output="(not kept: AI Taskyard stopped while this run was going)",
+        duration_s=max(0.0, (now() - started).total_seconds()),
+        failure_kind=FailureKind.INTERRUPTED,
+    )
+    return _record(store, task_id, role, runner_name, started, result, "")
+
+
+def _record(
+    store: Store,
+    task_id: str,
+    role: str,
+    runner_name: str,
+    started: datetime,
+    result: RunResult,
+    stop_detail: str,
+) -> Path:
     store.record_run(
-        task_id=run.task_id,
-        role=run.role,
-        runner=run.runner_name,
-        started=run.started,
+        task_id=task_id,
+        role=role,
+        runner=runner_name,
+        started=started,
         duration_s=round(result.duration_s, 1),
         exit_code=result.exit_code,
         failure_kind=result.failure_kind,
         cost=result.cost,
     )
-    number = store.task_runs(run.task_id)  # numbered within the task: 0001, 0002, ...
-    log = store.task_dir(run.task_id) / "runs" / f"{number:04d}-{run.role}.log"
+    number = store.task_runs(task_id)  # numbered within the task: 0001, 0002, ...
+    log = store.task_dir(task_id) / "runs" / f"{number:04d}-{role}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     header = [
-        f"role: {run.role}",
-        f"runner: {run.runner_name}",
-        f"started: {run.started.isoformat(timespec='seconds')}",
+        f"role: {role}",
+        f"runner: {runner_name}",
+        f"started: {started.isoformat(timespec='seconds')}",
         f"duration: {result.duration_s:.1f}s",
         f"exit code: {result.exit_code}",
         f"failure: {result.failure_kind or 'none'}",
-        "",
-        "--- output ---",
     ]
+    if stop_detail:
+        header.append(f"stopped by AI Taskyard: the {role} {stop_detail}")
+    header += ["", "--- output ---"]
     log.write_text("\n".join(header) + "\n" + redact(result.output), encoding="utf-8", newline="\n")
-    return result, log
+    return log
 
 
-def describe_failure(result: RunResult, lines: int = 15) -> str:
-    """A short, plain account of a failed run, with the end of its output."""
-    what = {
+def describe_failure(result: RunResult, detail: str = "", lines: int = 15) -> str:
+    """A short, plain account of a failed run, with the end of its output. `detail` says
+    why AI Taskyard stopped it, when it did."""
+    what = detail or {
         "crash": "stopped with an error",
         "timeout": "ran out of time and was stopped",
         "startup": "was stuck at a sign-in, trust or permission prompt",
@@ -84,6 +122,8 @@ def describe_failure(result: RunResult, lines: int = 15) -> str:
         "auth": "isn't signed in, or its login expired",
         "missing": "couldn't be started",
         "stopped": "was stopped",
+        "stalled": "stalled, so it was stopped",
+        "interrupted": "was cut short when AI Taskyard stopped",
     }.get(result.failure_kind or "", f"failed ({result.failure_kind})")
     code = f" (exit code {result.exit_code})" if result.exit_code is not None else ""
     tail = "\n".join(redact(result.output).strip().splitlines()[-lines:])

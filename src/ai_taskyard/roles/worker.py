@@ -69,7 +69,7 @@ def start_worker(store: Store, config: Config, setup: RunnerSetup, task_id: str)
     )
     started = now()
     handle = runner.start(request)
-    store.start_job(task_id, "worker")
+    store.start_job(task_id, "worker", runner.name)
     return ActiveRun(task_id, "worker", runner.name, handle, started, work.worktree)
 
 
@@ -79,6 +79,7 @@ class WorkerOutcome:
     problem: str  # why it can't go on to the checks, if it can't
     questions: str  # the worker's questions, if it asked any
     log: Path
+    failure_kind: str | None = None  # why the run failed, if it did (a FailureKind)
 
 
 def finish_worker(store: Store, run: ActiveRun) -> WorkerOutcome:
@@ -103,5 +104,6 @@ def finish_worker(store: Store, run: ActiveRun) -> WorkerOutcome:
     if questions:
         return WorkerOutcome(False, "the worker has questions", questions, log)
     if not result.ok:
-        return WorkerOutcome(False, describe_failure(result), "", log)
+        problem = describe_failure(result, run.stop_detail)
+        return WorkerOutcome(False, problem, "", log, result.failure_kind)
     return WorkerOutcome(True, "", "", log)

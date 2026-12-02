@@ -117,7 +117,7 @@ def start_verifier(
     )
     started = now()
     handle = runner.start(request)
-    store.start_job(task_id, "verifier")
+    store.start_job(task_id, "verifier", runner.name)
     run = ActiveRun(task_id, "verifier", runner.name, handle, started, path)
     return VerifierRun(run, round_, attempt, commit, criteria)
 
@@ -127,6 +127,7 @@ class VerifierOutcome:
     verdict: Verdict | None
     problem: str  # why there's no usable verdict
     log: Path
+    failure_kind: str | None = None  # why the run failed, if it did (a FailureKind)
 
 
 def finish_verifier(store: Store, config: Config, vrun: VerifierRun) -> VerifierOutcome:
@@ -142,8 +143,8 @@ def finish_verifier(store: Store, config: Config, vrun: VerifierRun) -> Verifier
     verdict, problem = read_verdict(text, vrun.criteria)
     if verdict is None:
         if not result.ok:
-            problem = f"{problem}; {describe_failure(result)}"
-        return VerifierOutcome(None, problem, log)
+            problem = f"{problem}; {describe_failure(result, vrun.run.stop_detail)}"
+        return VerifierOutcome(None, problem, log, result.failure_kind)
     saved = {
         "result": "pass" if verdict.passed else "fail",
         "commit": vrun.commit,
@@ -153,4 +154,4 @@ def finish_verifier(store: Store, config: Config, vrun: VerifierRun) -> Verifier
     }
     target = store.task_dir(vrun.run.task_id) / f"verdict-{vrun.round}.json"
     target.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8", newline="\n")
-    return VerifierOutcome(verdict, "", log)
+    return VerifierOutcome(verdict, "", log, result.failure_kind)

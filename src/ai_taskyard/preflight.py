@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -23,7 +23,7 @@ from ai_taskyard.models import Task, TaskFileError
 from ai_taskyard.procs import run_shell
 from ai_taskyard.runners import RunnerConfigError, RunnerSetup, load_runner_setup
 from ai_taskyard.runners.base import CheckResult
-from ai_taskyard.store import Baseline, Store, now
+from ai_taskyard.store import Baseline, PausedRunner, Store, now
 from ai_taskyard.taskwork import check_worktree
 from ai_taskyard.worktrees import (
     WorktreeError,
@@ -121,7 +121,7 @@ def _preflight(
     commit = _check_repository(project, checks) if project else None
     if project:
         _check_env(project, checks)
-    runner_waits = _check_runners(runner_checks, checks)
+    runner_waits = _check_runners(runner_checks, store.paused_runners(), checks)
     _check_limits(store, config, today, checks)
     if project and commit:
         _check_worktree(store, project, task_id, disk_free, checks)
@@ -220,7 +220,9 @@ def _check_env(project: Project, checks: list[Check]) -> None:
         )
 
 
-def _check_runners(runner_checks: RunnerChecks, checks: list[Check]) -> bool:
+def _check_runners(
+    runner_checks: RunnerChecks, paused: Mapping[str, PausedRunner], checks: list[Check]
+) -> bool:
     """Returns True if a runner didn't answer (a reason to wait and try again)."""
     setup = runner_checks.setup
     config_problems = [p for p in setup.problems if _about_task_roles(p, setup)]
@@ -232,6 +234,14 @@ def _check_runners(runner_checks: RunnerChecks, checks: list[Check]) -> bool:
     if config_problems:
         detail = "; ".join(dict.fromkeys(config_problems))
         checks.append(Check("Runners", False, f"setup problem: {detail}", NEEDS_YOU))
+        return False
+
+    stopped = [f"{name} ({paused[name].reason})" for name in names.values() if name in paused]
+    if stopped:
+        detail = (
+            f"paused until you fix it: {', '.join(dict.fromkeys(stopped))}. Then retry the task"
+        )
+        checks.append(Check("Runners", False, detail, NEEDS_YOU))
         return False
 
     answered, silent = [], []

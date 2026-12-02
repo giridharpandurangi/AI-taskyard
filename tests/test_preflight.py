@@ -283,3 +283,15 @@ def test_a_surprise_error_never_leaves_a_task_stuck(workspace, monkeypatch):
     assert state == NEEDS_YOU
     assert "preflight itself failed: RuntimeError: disk on fire" in result.reason
     assert "disk on fire" in report(workspace, task_id)
+
+
+def test_a_paused_runner_needs_you(workspace):
+    task_id = add(workspace)
+    with Store.open(workspace) as store:
+        store.pause_runner("fake", "it isn't signed in, or its login expired (T-0009's worker run)")
+    result, state = check(workspace, task_id)
+    assert (result.next_state, state) == (NEEDS_YOU, "needs_you")
+    assert result.reason == (
+        "Runners: paused until you fix it: fake (it isn't signed in, or its login expired "
+        "(T-0009's worker run)). Then retry the task"
+    )

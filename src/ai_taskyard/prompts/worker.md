@@ -40,7 +40,8 @@ If a note says a check failed, fix what it lists before anything else.
 ## What to do
 
 1. Follow the plan. Every "Done when" item must be true when you finish.
-2. As you go, add short progress notes to `.task/progress.md`.
+2. Start by writing one line to `.task/progress.md` saying what you're about to do, then
+   add short notes there as you go. AI Taskyard reads that file to see the work is moving.
 3. Commit your work to `$branch`.
 4. When you're done, write `.task/report.md`: what you changed, how you tested it, and
    anything left open.
