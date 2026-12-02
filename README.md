@@ -6,13 +6,14 @@ worker agents do them in isolated git worktrees, and an independent verifier che
 the result before anything counts as done. What was learned is saved for next time,
 and a daily log records what happened.
 
-> **Status:** early development. Milestones M1 to M4 are built: you can add tasks from the
+> **Status:** early development. Milestones M1 to M5 are built: you can add tasks from the
 > command line or an inbox folder, set up AI tools as runners, and have `ai-taskyard run` take
 > each task through preflight, an AI worker in its own git worktree, an evidence check, an
 > independent AI verifier, your project's own tests and a close check, ending with a branch
-> for you to review and merge. Until M5 (failure handling) a failed step stops the task and
-> asks you; until M6 (the orchestrator) the plan is made from the task itself. Tested on
-> Windows (Python 3.14 and 3.12) and Linux (Ubuntu 24.04 in WSL, Python 3.12).
+> for you to review and merge. Crashes, rate limits, sign-in problems, stalled runs and
+> restarts are handled by fixed rules. Until M6 (the orchestrator) the plan is made from the
+> task itself, and most failed checks wait for you. Tested on Windows (Python 3.14 and 3.12)
+> and Linux (Ubuntu 24.04 in WSL, Python 3.12).
 > The design is in [SPEC.md](SPEC.md); the build order is in its section 11.
 
 ## Try it
@@ -109,17 +110,47 @@ To move a task along yourself:
 
 ```sh
 ai-taskyard show T-0001       # its plan, report, verdicts, checks and history
+ai-taskyard stop T-0001       # stop it now; it waits for you, worktree kept
 ai-taskyard retry T-0001      # you fixed what it needed: back to the queue
 ai-taskyard approve T-0002    # a task waiting for your OK joins the queue
 ai-taskyard reject T-0002     # ...or doesn't
 ai-taskyard signoff T-0003    # high-risk work you've reviewed can close
 ai-taskyard send-back T-0003 --notes "Keep the old flag working"   # ...or goes back
-ai-taskyard cancel T-0004     # stop a task that isn't finished
+ai-taskyard cancel T-0004     # give up on a task that isn't finished
 ai-taskyard cleanup T-0004    # remove its worktree and branch (and any work on them)
 ```
 
-When a check fails, the task waits for you with the reason, and what failed is saved in the
-task's `notes.md`, which the worker reads when you `retry`.
+`stop` works from another terminal while `run` is going: the run notices within a few seconds.
+
+### When something goes wrong
+
+Problems with the AI tool itself are handled the same way every time, without asking an AI:
+
+| What happened | What AI Taskyard does |
+|---------------|-----------------------|
+| The tool crashed or ran past `worker_run_minutes` | Tries again once after a minute, then asks you |
+| A rate limit ("too many requests") | Waits 1, 2, 4, 8, 8... minutes between tries, for up to 30 minutes |
+| A sign-in, trust or permission prompt, a lost login, or the tool isn't installed | Pauses that runner for every task and asks you. AI Taskyard never signs in for you |
+| A full disk (under 1 GB free) | Pauses all new work |
+
+A **watcher** keeps an eye on every AI run. In its first 2 minutes (`worker_startup_seconds`)
+a run must print something or change a file; one stuck at a prompt, or doing nothing, pauses
+its runner. After that, a run with no output and no file change for 10 minutes is stalled: it
+is stopped and the task waits for you. Set `startup_block_patterns` on a runner to the prompts
+its tool shows, such as `["sign in", "trust this folder"]`.
+
+When a check fails the work, what failed is saved in the task's `notes.md` for the worker's
+next run. A first failed evidence check, or a first fail from the verifier, goes straight back
+to the worker. Anything else waits for you for now (from M6 the orchestrator decides). A task
+gets at most `max_worker_attempts` worker runs (3 by default); rate limits and sign-in problems
+don't count, since the tool never got to work.
+
+If AI Taskyard itself stops while a worker is running (Ctrl-C, a crash, a reboot), the next
+`run` records the run as interrupted and puts the task back in the queue, which counts as an
+attempt; checks that were cut short run again. A worktree is never thrown away.
+
+`retry` means you've stepped in: the attempt count starts again, and any runner the task uses
+is no longer paused. `doctor` and the end of `run --once` list paused runners and why.
 
 To use another workspace, pass `--workspace PATH` or set `AI_TASKYARD_HOME`.
 
