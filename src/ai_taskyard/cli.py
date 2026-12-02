@@ -15,7 +15,7 @@ from ai_taskyard.config import (
     write_example_config,
 )
 from ai_taskyard.intake.cli_input import AddError, add_from_cli
-from ai_taskyard.models import RISK_LEVELS
+from ai_taskyard.models import RISK_LEVELS, STATES
 from ai_taskyard.store import InvalidMove, Store, TaskNotFound, WorkspaceError
 
 DESCRIPTION = "Run AI coding agents on tasks, and check every result before it counts as done."
@@ -64,6 +64,71 @@ def cmd_add(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_list(args: argparse.Namespace) -> int:
+    with Store.open(resolve_workspace(args.workspace)) as store:
+        rows = store.list_tasks(args.state)
+    if not rows:
+        print(f"No tasks in state {args.state}." if args.state else "No tasks yet.")
+        return 0
+    table = [("ID", "STATE", "RISK", "PROJECT", "TITLE")]
+    table += [(r.id, r.state, r.risk or "-", r.project or "-", r.title) for r in rows]
+    widths = [max(len(line[i]) for line in table) for i in range(4)]
+    for line in table:
+        cells = [cell.ljust(width) for cell, width in zip(line[:4], widths, strict=True)]
+        print("  ".join([*cells, line[4]]))
+    return 0
+
+
+# Files a task folder can hold (SPEC.md 9.2), shown by `show` when they exist.
+TASK_DETAIL_FILES = ("preflight.md", "plan.md", "progress.md", "questions.md", "report.md")
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    with Store.open(resolve_workspace(args.workspace)) as store:
+        row = store.get_task(args.task_id)
+        events = store.events(row.id)
+        folder = store.task_dir(row.id)
+
+    print(f"{row.id}  {row.title}")
+    print(f"State:    {row.state} (since {_when(row.updated)})")
+    print(f"Project:  {row.project or '-'}")
+    print(f"Risk:     {row.risk or 'not set yet'}    Priority: {row.priority}")
+    print(f"Source:   {row.source} ({row.source_id}), {row.trust}")
+    print(f"Folder:   {folder}")
+    originals = sorted(p.name for p in (folder / "source").glob("*")) if folder.exists() else []
+    if originals:
+        print(f"Original: {', '.join(originals)}")
+
+    for name in ("task.md", *TASK_DETAIL_FILES):
+        path = folder / name
+        if path.is_file():
+            print()
+            print(f"--- {name} ---")
+            print(path.read_text(encoding="utf-8").rstrip())
+    for path in sorted(folder.glob("verdict-*.json")):
+        print()
+        print(f"--- {path.name} ---")
+        print(path.read_text(encoding="utf-8").rstrip())
+
+    print()
+    print("History:")
+    for event in events:
+        if event.kind == "state":
+            what = f"{event.from_state} -> {event.to_state}"
+        elif event.kind == "created":
+            what = "created"
+        else:
+            what = "note"
+        message = f"  {event.message}" if event.message else ""
+        print(f"  {_when(event.at)}  {what}{message}")
+    return 0
+
+
+def _when(stamp: str) -> str:
+    """2026-12-01T10:15:00+05:30 -> 2026-12-01 10:15:00"""
+    return stamp[:19].replace("T", " ")
+
+
 # --- parser -------------------------------------------------------------------------------
 
 
@@ -93,6 +158,12 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--project", required=True, help="a project listed in config.toml")
     add.add_argument("--file", help="a file with the details (.txt or .md)")
     add.add_argument("--risk", choices=RISK_LEVELS, help="low, normal or high")
+
+    list_ = command("list", cmd_list, "list tasks")
+    list_.add_argument("--state", choices=STATES, help="only tasks in this state")
+
+    show = command("show", cmd_show, "show a task, its files and its history")
+    show.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
     return parser
 
 

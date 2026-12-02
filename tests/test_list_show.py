@@ -1,0 +1,69 @@
+import pytest
+
+from ai_taskyard.store import Store
+
+
+def test_list_empty(run):
+    code, out, _ = run("list")
+    assert code == 0
+    assert "No tasks yet." in out
+
+
+def test_list_shows_tasks_in_order(run):
+    run("add", "Fix the login page", "--project", "example-app")
+    run("add", "Change deploy config", "--project", "other-app", "--risk", "high")
+    code, out, _ = run("list")
+    assert code == 0
+    lines = out.strip().splitlines()
+    assert lines[0].split() == ["ID", "STATE", "RISK", "PROJECT", "TITLE"]
+    assert lines[1].split()[:4] == ["T-0001", "queued", "-", "example-app"]
+    assert lines[1].endswith("Fix the login page")
+    assert lines[2].split()[:4] == ["T-0002", "queued", "high", "other-app"]
+
+
+def test_list_filter_by_state(run, home):
+    run("add", "one", "--project", "example-app")
+    run("add", "two", "--project", "example-app")
+    with Store.open(home) as store:
+        store.set_state("T-0002", "preflight")
+    _, out, _ = run("list", "--state", "preflight")
+    assert "T-0002" in out
+    assert "T-0001" not in out
+    _, out, _ = run("list", "--state", "done")
+    assert "No tasks in state done." in out
+
+
+def test_list_rejects_unknown_state(run):
+    with pytest.raises(SystemExit):
+        run("list", "--state", "sleeping")
+
+
+def test_show_task(run, home):
+    run("add", "Fix the login page", "--project", "example-app", "--risk", "low")
+    code, out, _ = run("show", "T-0001")
+    assert code == 0
+    assert out.startswith("T-0001  Fix the login page")
+    assert "State:    queued" in out
+    assert "Risk:     low" in out
+    assert "Source:   cli (S-0001), trusted" in out
+    assert "Original: typed.txt" in out
+    assert "--- task.md ---" in out
+    assert "## What" in out
+    assert "new -> queued  cli is a trusted source" in out
+
+
+def test_show_lists_later_files_when_present(run, home):
+    run("add", "Fix it", "--project", "example-app")
+    folder = home / "tasks" / "T-0001"
+    (folder / "plan.md").write_text("## Goal\nFix it\n", encoding="utf-8")
+    (folder / "verdict-1.json").write_text('{"pass": true}\n', encoding="utf-8")
+    _, out, _ = run("show", "t-0001")
+    assert "--- plan.md ---" in out
+    assert "--- verdict-1.json ---" in out
+    assert "--- preflight.md ---" not in out
+
+
+def test_show_unknown_task(run):
+    code, _, err = run("show", "T-0042")
+    assert code == 1
+    assert "no task T-0042" in err
