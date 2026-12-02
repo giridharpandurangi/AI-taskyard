@@ -6,8 +6,9 @@ worker agents do them in isolated git worktrees, and an independent verifier che
 the result before anything counts as done. What was learned is saved for next time,
 and a daily log records what happened.
 
-> **Status:** early development. Milestone M1 (the skeleton) is built: you can add tasks
-> from the command line or an inbox folder, and list and inspect them. No AI runs yet.
+> **Status:** early development. Milestones M1 and M2 are built: you can add tasks from the
+> command line or an inbox folder, list and inspect them, set up AI tools as runners, and
+> check your setup with `doctor`. Tasks aren't worked on by AI yet; that starts in M4.
 > The design is in [SPEC.md](SPEC.md); the build order is in its section 11.
 
 ## Try it
@@ -45,6 +46,16 @@ ai-taskyard list
 
 `example-app` is the sample project in `~/ai-taskyard-home/config.toml`. List your own
 git repositories there under `[projects.NAME]`. Nothing touches them yet.
+
+Set up your AI tools under `[runners.NAME]` in the same file (replace the `<placeholders>`
+with a real command-line tool and model), then check everything:
+
+```sh
+ai-taskyard doctor
+```
+
+It checks your projects, asks each AI tool for its version (no AI work is done), and warns
+if the worker and verifier use the same model.
 
 To use another workspace, pass `--workspace PATH` or set `AI_TASKYARD_HOME`.
 
