@@ -6,15 +6,16 @@ worker agents do them in isolated git worktrees, and an independent verifier che
 the result before anything counts as done. What was learned is saved for next time,
 and a daily log records what happened.
 
-> **Status:** early development. Milestones M1 to M6 are built: you can add tasks from the
+> **Status:** early development. Milestones M1 to M7 are built: you can add tasks from the
 > command line or an inbox folder, set up AI tools as runners, and have `ai-taskyard run` take
 > each task through preflight, a plan from a lead "orchestrator" AI, an AI worker in its own
 > git worktree, an evidence check, an independent AI verifier, your project's own tests and a
 > close check, ending with a branch for you to review and merge. The orchestrator also sets
 > each task's risk level, answers the worker's questions, decides what to do after a failed
-> check, checks in on long runs, and splits big tasks into child tasks. Crashes, rate limits,
-> sign-in problems and restarts are handled by fixed rules. Tested on Windows (Python 3.14 and
-> 3.12) and Linux (Ubuntu 24.04 in WSL, Python 3.12).
+> check, checks in on long runs, and splits big tasks into child tasks. After each task, a
+> "librarian" AI saves what it learned as short facts, which later tasks get in their
+> prompts. Crashes, rate limits, sign-in problems and restarts are handled by fixed rules.
+> Tested on Windows (Python 3.14 and 3.12) and Linux (Ubuntu 24.04 in WSL, Python 3.12).
 > The design is in [SPEC.md](SPEC.md); the build order is in its section 11.
 
 ## Try it
@@ -134,6 +135,39 @@ decision per task. Each decision is kept in the task's `decisions.md`.
   the one before and each checked on its own. When all are done, their work is brought onto
   the parent task's branch, checked as a whole, and the parent is done. `cancel`, `stop` and
   `retry` on the parent apply to its child tasks too.
+
+### What it learns
+
+When a task ends (done, failed or waiting for you) after an AI worked on it, the
+**librarian** AI reads what happened: the plan, the report, the verdicts, the checks and the
+change. It writes up to `new_facts_per_task` (5) short facts to the **knowledge base**, the
+`knowledge/` folder in your workspace, one Markdown file per fact (`F-0007.md`). A fact is
+something that would save the next task time, like "The test suite needs `make setup` run
+first", with the evidence that showed it. If a similar fact is already there, the librarian
+updates it instead of writing another. Anything that looks like a key or password is thrown
+away.
+
+New facts are **drafts**. For a task from a trusted source, the verifier's AI tool then gets
+one short run to check each draft against what it checked; the ones its evidence shows become
+**confirmed**. Before a task is planned, AI Taskyard looks up the facts that match its words
+(tags count most), for its project or for `all` projects. The best `facts_per_lookup` (10)
+go to the orchestrator and the worker, confirmed ones first and drafts marked as unconfirmed.
+The list is kept in the task's `facts.md`.
+
+Facts from a task with an untrusted source are never used until you confirm them, so a
+planted "fact" can't spread. Learning never holds a task up: it runs one at a time beside the
+workers, and if the librarian fails, the task is unaffected.
+
+```sh
+ai-taskyard facts list              # facts in use and drafts (--status, --project)
+ai-taskyard facts show F-0007       # one fact: where it came from, whether lookups use it
+ai-taskyard facts confirm F-0007    # you've checked it: lookups use it as confirmed
+ai-taskyard facts retire F-0007     # it's wrong or out of date: kept, never used again
+```
+
+You can also edit a fact file by hand. `facts list` says if one can't be read.
+
+### Moving a task along
 
 To move a task along yourself:
 

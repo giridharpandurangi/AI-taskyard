@@ -23,6 +23,10 @@ few short facts, so the next similar task goes faster. Failures teach as much as
 - It's backed by evidence from this task: the command output, file, check or verdict that
   showed it.
 - It's not the history of this task ("T-0012 added a retry" is not a fact) and not a guess.
+- It stays true as the project changes: no test counts, timings, commit ids, or paths that
+  belong to one machine or one task's worktree.
+- It holds for later tasks, which start from the project's base branch: this task's change
+  may not be merged yet, or ever.
 - Fewer is better. Write none if nothing is worth keeping.
 
 ## Facts already in the knowledge base
