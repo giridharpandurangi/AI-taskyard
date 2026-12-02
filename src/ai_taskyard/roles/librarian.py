@@ -73,6 +73,7 @@ FACT_CHECK = "fact-check"  # the run's name in logs and usage; it uses the verif
 FACTS_JSON = "facts.json"
 CHECK_JSON = "fact-check.json"
 SIMILAR_FACTS = 20  # facts already known, shown to the librarian so it updates, not repeats
+WHY_LIMIT = 200  # characters of the verifier's reason kept in the task's history
 
 
 class LearnError(Exception):
@@ -335,7 +336,7 @@ def apply_checks(store: Store, item: LearningItem, entries: list, outcome: Learn
         if fact.status != DRAFT or fact.source_task != item.task_id:
             outcome.report.append(f"{fact_id}: it changed meanwhile; not confirmed")
             continue
-        why = " ".join(printable(redact(str(entry.get("why") or ""))).split())[:200]
+        why = _one_line(printable(redact(str(entry.get("why") or ""))), WHY_LIMIT)
         if entry.get("confirmed") is True:
             fact.status, fact.confirmed_by = CONFIRMED, "verifier"
             save_fact(store, fact)
@@ -345,6 +346,17 @@ def apply_checks(store: Store, item: LearningItem, entries: list, outcome: Learn
             outcome.report.append(
                 f"{fact_id} not confirmed by the verifier{because}; it stays a draft"
             )
+
+
+def _one_line(text: str, limit: int) -> str:
+    """`text` on one line, cut at a word to at most `limit` characters, with "..." if cut."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 3]
+    if text[limit - 3] != " " and " " in cut:  # it ends mid-word: drop that word
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,;:") + "..."
 
 
 # --- the prompts ---------------------------------------------------------------------------

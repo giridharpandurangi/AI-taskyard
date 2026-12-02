@@ -9,6 +9,7 @@ from ai_taskyard.config import Limits
 from ai_taskyard.knowledge import Fact, all_facts, read_fact, save_fact
 from ai_taskyard.roles.librarian import (
     LearningOutcome,
+    _one_line,
     _read_answer,
     apply_checks,
     apply_facts,
@@ -258,6 +259,35 @@ def test_the_verifier_confirms_only_what_its_evidence_shows(store):
         "F-0002 not confirmed by the verifier (nothing I checked shows it); it stays a draft",
         "F-0003: the verifier gave no answer; it stays a draft",
     ]
+
+
+def test_a_long_reason_is_cut_at_a_word(store):
+    task_id = task(store)
+    learn(store, task_id, [entry("Fact one.")])
+    why = "nothing shows it, " + "because the change and the checks say little " * 10
+    outcome = check(store, task_id, ["F-0001"], [{"id": "F-0001", "confirmed": False, "why": why}])
+    (line,) = outcome.report
+    reason = line.removeprefix("F-0001 not confirmed by the verifier (").removesuffix(
+        "); it stays a draft"
+    )
+    assert len(reason) <= 200
+    assert reason.endswith("...")
+    assert why.startswith(reason.removesuffix("..."))
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("short  reason\n here", "short reason here"),
+        ("one two three ten", "one two three ten"),  # exactly the limit
+        ("one two thirteen more", "one two..."),  # the cut falls mid-word: that word goes
+        ("one two threes more", "one two threes..."),  # the cut falls after a word: kept
+        ("one two three fourteen", "one two three..."),
+        ("onetwothreefourteen", "onetwothreefou..."),  # one long word: a plain cut
+    ],
+)
+def test_one_line(text, shown):
+    assert _one_line(text, 17) == shown
 
 
 def test_confirmed_must_be_exactly_true(store):
