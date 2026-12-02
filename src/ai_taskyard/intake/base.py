@@ -143,7 +143,8 @@ def _read(item: IncomingItem) -> _Content:
 
     sections = split_sections(body)
     has_sections = "what" in sections or "done when" in sections
-    what = sections.get("what", "") if has_sections else body.strip()
+    # Without a `## What` heading, the text before the first heading is the description.
+    what = (sections.get("what") or sections.get("", "")) if has_sections else body.strip()
     done_when = sections.get("done when", "")
 
     title = item.title or _text_field(meta, "title") or _title_from_text(body)

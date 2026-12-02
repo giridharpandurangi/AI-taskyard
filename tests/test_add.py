@@ -59,6 +59,18 @@ def test_add_with_file(run, home, tmp_path):
     assert copied.read_text(encoding="utf-8") == details.read_text(encoding="utf-8")
 
 
+def test_add_with_done_when_but_no_what_heading(run, home, tmp_path):
+    details = tmp_path / "details.md"
+    details.write_text(
+        "Add a farewell function next to greet.\n\n## Done when\n- farewell works\n",
+        encoding="utf-8",
+    )
+    assert run("add", "Farewell", "--project", "example-app", "--file", str(details))[0] == 0
+    task = task_file(home)
+    assert task.what == "Add a farewell function next to greet."  # not just the title
+    assert task.done_when == "- farewell works"
+
+
 def test_add_with_plain_text_file(run, home, tmp_path):
     details = tmp_path / "notes.txt"
     details.write_text("Users report a blank page.\nIt started on Monday.\n", encoding="utf-8")
