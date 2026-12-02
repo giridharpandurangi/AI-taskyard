@@ -1,29 +1,86 @@
-"""Command-line entry point: `ai-taskyard`."""
+"""Command-line entry point: `ai-taskyard` (SPEC.md 6.13)."""
 
 from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Callable
 
 from ai_taskyard import __version__
+from ai_taskyard.config import ConfigError, resolve_workspace, write_example_config
+from ai_taskyard.store import InvalidMove, Store, TaskNotFound, WorkspaceError
 
 DESCRIPTION = "Run AI coding agents on tasks, and check every result before it counts as done."
 
 
+class CommandError(Exception):
+    """A problem to report to the user, without a traceback."""
+
+
+# --- commands -----------------------------------------------------------------------------
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    workspace = resolve_workspace(args.workspace)
+    existed = Store.db_path(workspace).exists()
+    Store.create(workspace).close()
+    wrote_config = write_example_config(workspace)
+    print(f"{'Workspace ready' if existed else 'Created workspace'}: {workspace}")
+    if wrote_config:
+        print(f"Wrote example config: {workspace / 'config.toml'}")
+    else:
+        print(f"Kept your existing config: {workspace / 'config.toml'}")
+    print()
+    print("Next: list your projects in config.toml, then add a task:")
+    print('  ai-taskyard add "Fix the login page" --project NAME')
+    return 0
+
+
+# --- parser -------------------------------------------------------------------------------
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="ai-taskyard", description=DESCRIPTION)
+    # --workspace works before or after the command name.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--workspace",
+        metavar="PATH",
+        default=argparse.SUPPRESS,
+        help="workspace folder (default: $AI_TASKYARD_HOME, else ~/ai-taskyard-home)",
+    )
+
+    parser = argparse.ArgumentParser(prog="ai-taskyard", description=DESCRIPTION, parents=[common])
     parser.add_argument("--version", action="version", version=f"ai-taskyard {__version__}")
-    parser.add_subparsers(dest="command", metavar="COMMAND")
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    def command(name: str, handler: Callable[[argparse.Namespace], int], help_text: str):
+        sub = commands.add_parser(name, help=help_text, description=help_text, parents=[common])
+        sub.set_defaults(handler=handler)
+        return sub
+
+    command("init", cmd_init, "create the workspace and an example config")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")  # never crash on characters the console lacks
     parser = build_parser()
     args = parser.parse_args(argv)
+    if not hasattr(args, "workspace"):
+        args.workspace = None
     if args.command is None:
         parser.print_help()
         return 0
-    return 0
+    try:
+        return args.handler(args)
+    except (CommandError, ConfigError, WorkspaceError, InvalidMove) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except TaskNotFound as exc:
+        print(f"error: no task {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
