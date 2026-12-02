@@ -195,6 +195,9 @@ def test_upgrades_a_version_1_workspace(tmp_path):
         assert store.usage_on(date(2026, 12, 1)).runs == 0
         assert store.worker_attempts("T-0001") == 0  # version 4's columns are in place
         assert store.paused_runners() == {}
+        assert store.decisions() == []  # version 5's
+        assert store.children("T-0001") == []
+        assert store.get_task("T-0001").parent_id is None
     raw = sqlite3.connect(home / "state.db")
     assert raw.execute("SELECT value FROM meta").fetchone()[0] == str(SCHEMA_VERSION)
     raw.close()
@@ -376,3 +379,22 @@ def test_history_is_stored_as_plain_text(store):
     task = add(store)
     store.add_note(task.id, "\x1b[1mbold\x1b[0m and a NUL\x00 here")
     assert store.events(task.id)[-1].message == "bold and a NUL here"
+
+
+def test_child_tasks_record_their_parent(store):
+    parent = add(store)
+    first = add(store, "First part", parent_id=parent.id)
+    second = add(store, "Second part", parent_id=parent.id)
+    assert [row.id for row in store.children(parent.id)] == [first.id, second.id]
+    assert store.get_task(first.id).parent_id == parent.id
+    assert "parent: T-0001" in store.task_file(first.id).read_text(encoding="utf-8")
+    assert store.start_commit(first.id) is None
+    store.set_start_commit(second.id, "abc123")
+    assert store.start_commit(second.id) == "abc123"
+
+
+def test_worker_runner_override(store):
+    task = add(store)
+    assert store.worker_runner(task.id) is None
+    store.set_worker_runner(task.id, "other")
+    assert store.worker_runner(task.id) == "other"

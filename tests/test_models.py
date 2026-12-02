@@ -155,3 +155,13 @@ def test_blocked_moves(from_state, to_state):
 def test_final_states_have_no_way_out_except_retry():
     for state in FINAL_STATES:
         assert TRANSITIONS[state] <= {"queued"}
+
+
+def test_parent_is_kept_in_the_task_file():
+    text = SPEC_EXAMPLE.replace("priority: normal", "priority: normal\nparent: T-0003")
+    task = Task.from_markdown(text)
+    assert task.parent == "T-0003"
+    assert "parent: T-0003" in task.to_markdown()
+    task.parent = "nope"
+    with pytest.raises(TaskFileError, match="parent"):
+        task.validate()

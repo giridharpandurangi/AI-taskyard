@@ -96,6 +96,7 @@ class Task:
     created: datetime
     what: str = ""
     done_when: str = ""
+    parent: str | None = None  # the task this one is a child task of (SPEC.md 6.4)
 
     def validate(self) -> None:
         if not TASK_ID_RE.match(self.id):
@@ -110,6 +111,8 @@ class Task:
             raise TaskFileError(f"risk must be one of {', '.join(RISK_LEVELS)}")
         if self.priority not in PRIORITIES:
             raise TaskFileError(f"priority must be one of {', '.join(PRIORITIES)}")
+        if self.parent is not None and not TASK_ID_RE.match(self.parent):
+            raise TaskFileError(f"bad parent task id {self.parent!r} (expected T-0001)")
 
     def to_markdown(self) -> str:
         """Render the task in the standard task file format (SPEC.md 6.14)."""
@@ -125,6 +128,8 @@ class Task:
             ("priority", self.priority),
             ("created", self.created),
         ]
+        if self.parent:
+            fields.append(("parent", self.parent))
         lines = ["---"]
         for key, value in fields:
             rendered = _yaml_scalar(value)
@@ -161,6 +166,7 @@ class Task:
             created=parse_datetime(meta.get("created")),
             what=sections.get("what", ""),
             done_when=sections.get("done when", ""),
+            parent=str(meta["parent"]) if meta.get("parent") else None,
         )
         task.validate()
         return task

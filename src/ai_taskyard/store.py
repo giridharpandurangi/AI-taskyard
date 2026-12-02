@@ -20,7 +20,7 @@ from ai_taskyard.models import (
 )
 from ai_taskyard.redact import printable
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Folders inside the workspace (SPEC.md 9.2).
 WORKSPACE_DIRS = ("inbox", "inbox/processed", "tasks", "worktrees", "knowledge", "daily")
@@ -138,6 +138,30 @@ _MIGRATIONS: dict[int, list[str]] = {
             since  TEXT NOT NULL
         )""",
     ],
+    5: [
+        # The decision queue (SPEC.md 6.4): what waits for the orchestrator's judgement.
+        """CREATE TABLE IF NOT EXISTS decisions (
+            seq      INTEGER PRIMARY KEY,
+            task_id  TEXT NOT NULL REFERENCES tasks(id),
+            kind     TEXT NOT NULL,   -- plan | plan_fix | question | failure | stalled | checkin
+            detail   TEXT NOT NULL DEFAULT '',
+            status   TEXT NOT NULL,   -- waiting | taken | done | dropped
+            created  TEXT NOT NULL,
+            call     INTEGER,         -- the orchestrator call that took it
+            taken_at TEXT,
+            tries    INTEGER NOT NULL DEFAULT 0,  -- unusable answers from the orchestrator
+            outcome  TEXT NOT NULL DEFAULT '',    -- what was decided, or why it was dropped
+            finished TEXT
+        )""",
+        "CREATE INDEX IF NOT EXISTS decisions_status ON decisions(status)",
+        # Child tasks (SPEC.md 6.4): the task they belong to, and the commit a child's branch
+        # starts from (the previous child's verified work). Empty: the project's base branch.
+        "ALTER TABLE tasks ADD COLUMN parent_id TEXT",
+        "ALTER TABLE tasks ADD COLUMN start_commit TEXT",
+        # The runner the orchestrator switched the task's worker to (SPEC.md 6.7).
+        "ALTER TABLE tasks ADD COLUMN worker_runner TEXT",
+        "ALTER TABLE tasks ADD COLUMN retries_from_decision INTEGER NOT NULL DEFAULT 0",
+    ],
 }
 
 
@@ -172,6 +196,7 @@ class TaskRow:
     state: str
     created: str
     updated: str
+    parent_id: str | None = None  # set on a child task (SPEC.md 6.4)
 
 
 @dataclass
@@ -228,6 +253,23 @@ class JobRecord:
     kind: str  # worker | verifier | tests
     started: str
     runner: str  # empty for tests
+
+
+@dataclass
+class DecisionItem:
+    """One thing waiting for, or handled by, the orchestrator (SPEC.md 6.4)."""
+
+    seq: int
+    task_id: str
+    kind: str  # plan | plan_fix | question | failure | stalled | checkin
+    detail: str
+    status: str  # waiting | taken | done | dropped
+    created: str
+    call: int | None
+    taken_at: str | None
+    tries: int
+    outcome: str
+    finished: str | None
 
 
 @dataclass
@@ -411,6 +453,7 @@ class Store:
         source_files: Mapping[str, Path] | None = None,
         source_texts: Mapping[str, str] | None = None,
         note: str = "",
+        parent_id: str | None = None,
     ) -> Task:
         """Create a task: its folder, its task.md, the original input in `source/`, and its row
         in state.db (state `new`). All or nothing: if anything fails, no task is recorded."""
@@ -429,6 +472,7 @@ class Store:
                 created=created,
                 what=what,
                 done_when=done_when,
+                parent=parent_id,
             )
             text = task.to_markdown()  # validates the fields
             folder = self.task_dir(task.id)
@@ -442,8 +486,8 @@ class Store:
             stamp = created.isoformat()
             self._db.execute(
                 "INSERT INTO tasks (seq, id, title, project, source, source_id, trust, risk,"
-                " priority, state, created, updated)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)",
+                " priority, state, created, updated, parent_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)",
                 (
                     seq,
                     task.id,
@@ -456,6 +500,7 @@ class Store:
                     task.priority,
                     stamp,
                     stamp,
+                    parent_id,
                 ),
             )
             self._add_event(task.id, "created", None, "new", note or f"from {source}")
@@ -496,6 +541,37 @@ class Store:
                 f"SELECT {_TASK_COLUMNS} FROM tasks WHERE state = ? ORDER BY seq", (state,)
             ).fetchall()
         return [TaskRow(*row) for row in rows]
+
+    def children(self, parent_id: str) -> list[TaskRow]:
+        """A task's child tasks, in the order they run."""
+        rows = self._db.execute(
+            f"SELECT {_TASK_COLUMNS} FROM tasks WHERE parent_id = ? ORDER BY seq", (parent_id,)
+        ).fetchall()
+        return [TaskRow(*row) for row in rows]
+
+    def start_commit(self, task_id: str) -> str | None:
+        """Where a child task's branch starts; None means the project's base branch."""
+        return self._task_value(task_id, "start_commit")
+
+    def set_start_commit(self, task_id: str, commit: str) -> None:
+        with self._transaction():
+            self._state_of(task_id)
+            self._db.execute("UPDATE tasks SET start_commit = ? WHERE id = ?", (commit, task_id))
+
+    def worker_runner(self, task_id: str) -> str | None:
+        """The runner the orchestrator switched this task's worker to, if it did."""
+        return self._task_value(task_id, "worker_runner")
+
+    def set_worker_runner(self, task_id: str, runner: str) -> None:
+        with self._transaction():
+            self._state_of(task_id)
+            self._db.execute("UPDATE tasks SET worker_runner = ? WHERE id = ?", (runner, task_id))
+
+    def _task_value(self, task_id: str, column: str) -> str | None:
+        row = self._db.execute(f"SELECT {column} FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise TaskNotFound(task_id)
+        return row[0] or None
 
     def events(self, task_id: str) -> list[Event]:
         rows = self._db.execute(
@@ -592,8 +668,10 @@ class Store:
                 "UPDATE tasks SET"
                 " retries_from_run = (SELECT COALESCE(MAX(seq), 0) FROM runs WHERE task_id = ?),"
                 " retries_from_round = (SELECT COALESCE(MAX(round), 0) FROM checks"
+                " WHERE task_id = ?),"
+                " retries_from_decision = (SELECT COALESCE(MAX(seq), 0) FROM decisions"
                 " WHERE task_id = ?) WHERE id = ?",
-                (task_id, task_id, task_id),
+                (task_id, task_id, task_id, task_id),
             )
 
     def worker_runs(self, task_id: str) -> int:
@@ -717,6 +795,86 @@ class Store:
         rows = self._db.execute("SELECT task_id, kind, started, runner FROM jobs ORDER BY started")
         return [JobRecord(*row) for row in rows.fetchall()]
 
+    # --- the decision queue (SPEC.md 6.4) -----------------------------------------------------
+
+    def add_decision(self, task_id: str, kind: str, detail: str) -> int:
+        """Queue something for the orchestrator. Returns its number."""
+        with self._transaction():
+            self._state_of(task_id)
+            cursor = self._db.execute(
+                "INSERT INTO decisions (task_id, kind, detail, status, created)"
+                " VALUES (?, ?, ?, 'waiting', ?)",
+                (task_id, kind, printable(detail), now().isoformat()),
+            )
+        return int(cursor.lastrowid or 0)
+
+    def decisions(
+        self, status: str | tuple[str, ...] | None = None, task_id: str | None = None
+    ) -> list[DecisionItem]:
+        """Decision items, oldest first, filtered by status and task."""
+        query = f"SELECT {_DECISION_COLUMNS} FROM decisions WHERE 1 = 1"
+        params: list = []
+        if status is not None:
+            wanted = (status,) if isinstance(status, str) else status
+            query += f" AND status IN ({','.join('?' * len(wanted))})"
+            params += wanted
+        if task_id is not None:
+            query += " AND task_id = ?"
+            params.append(task_id)
+        rows = self._db.execute(query + " ORDER BY seq", params).fetchall()
+        return [DecisionItem(*row) for row in rows]
+
+    def take_decisions(self, seqs: Iterable[int]) -> int:
+        """Hand waiting items to a new orchestrator call. Returns the call's number."""
+        with self._transaction():
+            row = self._db.execute("SELECT value FROM meta WHERE key = 'last_call'").fetchone()
+            call = int(row[0]) + 1 if row else 1
+            self._db.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_call', ?)", (str(call),)
+            )
+            for seq in seqs:
+                self._db.execute(
+                    "UPDATE decisions SET status = 'taken', call = ?, taken_at = ?"
+                    " WHERE seq = ? AND status = 'waiting'",
+                    (call, now().isoformat(), seq),
+                )
+        return call
+
+    def release_decision(self, seq: int, unusable: bool = False) -> int:
+        """Put a taken item back in the queue. `unusable` counts a try that gave no usable
+        answer. Returns the item's tries so far."""
+        with self._transaction():
+            self._db.execute(
+                "UPDATE decisions SET status = 'waiting', call = NULL, taken_at = NULL,"
+                " tries = tries + ? WHERE seq = ?",
+                (int(unusable), seq),
+            )
+            row = self._db.execute("SELECT tries FROM decisions WHERE seq = ?", (seq,)).fetchone()
+        return int(row[0]) if row else 0
+
+    def finish_decision(self, seq: int, status: str, outcome: str) -> None:
+        """Mark an item done (decided) or dropped (no longer needed), and record what or why."""
+        assert status in ("done", "dropped")
+        with self._transaction():
+            self._db.execute(
+                "UPDATE decisions SET status = ?, outcome = ?, finished = ? WHERE seq = ?",
+                (status, printable(outcome), now().isoformat(), seq),
+            )
+
+    def decided(self, task_id: str, kind: str, outcome: str | None = None) -> int:
+        """How many items of one kind the orchestrator has decided for a task since you last
+        retried it, optionally only those with one outcome."""
+        query = (
+            "SELECT COUNT(*) FROM decisions WHERE task_id = ? AND kind = ? AND status = 'done'"
+            " AND seq > (SELECT retries_from_decision FROM tasks WHERE id = ?)"
+        )
+        params: list = [task_id, kind, task_id]
+        if outcome is not None:
+            query += " AND outcome LIKE ?"
+            params.append(outcome + "%")
+        row = self._db.execute(query, params).fetchone()
+        return int(row[0])
+
     # --- paused runners -------------------------------------------------------------------------
 
     def pause_runner(self, name: str, reason: str) -> None:
@@ -783,7 +941,11 @@ class Store:
 
 
 _TASK_COLUMNS = (
-    "id, title, project, source, source_id, trust, risk, priority, state, created, updated"
+    "id, title, project, source, source_id, trust, risk, priority, state, created, updated,"
+    " parent_id"
+)
+_DECISION_COLUMNS = (
+    "seq, task_id, kind, detail, status, created, call, taken_at, tries, outcome, finished"
 )
 
 

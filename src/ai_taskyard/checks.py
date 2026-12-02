@@ -3,7 +3,8 @@ reading the verifier's verdict, tests by code, and the close check.
 
 The plan check runs before every worker start. It confirms `plan.md` has a goal, at least one
 "done when" item and steps, and that it kept every "done when" item from the task: the
-orchestrator may add criteria but never remove yours (SPEC.md 6.4).
+orchestrator may add criteria but never remove yours (SPEC.md 6.4). A high-risk plan also needs
+its risks section (SPEC.md 6.2), and child tasks must be listed in full and within the limit.
 
 The plan's sections, as the orchestrator writes them:
 
@@ -12,8 +13,8 @@ The plan's sections, as the orchestrator writes them:
     ## Done when     - one item per acceptance criterion
     ## Steps         1. one item per step
     ## Facts         relevant knowledge-base facts (optional)
-    ## Risks         what could go wrong (optional)
-    ## Child tasks   (optional)
+    ## Risks         what could go wrong (needed for a high-risk task)
+    ## Child tasks   (optional) one `### Title` each, a description, then "Done when:" items
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from ai_taskyard.config import Project
 from ai_taskyard.models import Task, split_front_matter, split_sections
 from ai_taskyard.procs import ShellOutcome, run_shell
 from ai_taskyard.redact import find_secrets
+from ai_taskyard.risk import HIGH, LEVELS
 from ai_taskyard.store import Baseline, Store
 from ai_taskyard.worktrees import (
     WorktreeError,
@@ -42,8 +44,25 @@ from ai_taskyard.worktrees import (
 GOAL_HEADINGS = ("goal",)
 DONE_WHEN_HEADINGS = ("done when", "acceptance criteria")
 STEPS_HEADINGS = ("steps",)
+RISK_HEADINGS = ("risk", "risk level")
+RISKS_HEADINGS = ("risks",)
+CHILD_HEADINGS = ("child tasks",)
+
+# How a plan may treat child tasks (`check_plan`'s `children`).
+SPLIT_ALLOWED = "allowed"  # it may list some
+SPLIT_IS_CHILD = "child"  # the task is itself a child task: it can't be split again
+SPLIT_DONE = "done"  # the task was already split; the section is the record of that
 
 _ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*\S)\s*$")
+
+
+@dataclass
+class ChildSpec:
+    """A child task, as the plan lists it."""
+
+    title: str
+    what: str
+    done_when: list[str]
 
 
 @dataclass
@@ -52,6 +71,11 @@ class Plan:
     done_when: list[str]
     steps: list[str]
     sections: dict[str, str] = field(default_factory=dict)
+    risk: str | None = None  # the level the plan gives, if it's a valid one
+    risk_text: str = ""  # what the plan's Risk section says
+    risks: str = ""  # what could go wrong
+    children: list[ChildSpec] = field(default_factory=list)
+    children_text: str = ""  # the Child tasks section as written
 
 
 @dataclass
@@ -66,16 +90,80 @@ class PlanCheck:
 def parse_plan(text: str) -> Plan:
     _, body = split_front_matter(text)
     sections = split_sections(body)
+    risk_text = _section(sections, RISK_HEADINGS)
+    words = risk_text.replace("*", " ").replace("`", " ").split()
+    first = words[0].strip(".,:;").lower() if words else ""
+    children_text = _section(sections, CHILD_HEADINGS)
     return Plan(
         goal=_section(sections, GOAL_HEADINGS),
         done_when=list_items(_section(sections, DONE_WHEN_HEADINGS)),
         steps=list_items(_section(sections, STEPS_HEADINGS)),
         sections=sections,
+        risk=first if first in LEVELS else None,
+        risk_text=risk_text,
+        risks=_section(sections, RISKS_HEADINGS),
+        children=parse_children(children_text),
+        children_text=children_text,
     )
 
 
-def check_plan(text: str, task: Task) -> PlanCheck:
-    """What, if anything, is missing from a plan. An empty list of problems means it's complete."""
+_DONE_WHEN_LINE = re.compile(r"^[\s*_#]*(done when|acceptance criteria)[\s*_:]*$", re.IGNORECASE)
+_NUMBERING = re.compile(r"^(?:\d+[.):]|[-*])\s*")
+
+
+def parse_children(text: str) -> list[ChildSpec]:
+    """The child tasks in a plan's Child tasks section: a `### Title` each, then a description,
+    then a "Done when:" line and its list."""
+    children: list[ChildSpec] = []
+    blocks = re.split(r"^###[ \t]*", text, flags=re.MULTILINE)
+    for block in blocks[1:]:
+        heading, _, body = block.partition("\n")
+        title = _NUMBERING.sub("", heading.strip().strip("#").strip()).strip()
+        what_lines: list[str] = []
+        done_lines: list[str] = []
+        target = what_lines
+        for line in body.splitlines():
+            if target is what_lines and _DONE_WHEN_LINE.match(line):
+                target = done_lines
+                continue
+            target.append(line)
+        children.append(
+            ChildSpec(title, "\n".join(what_lines).strip(), list_items("\n".join(done_lines)))
+        )
+    return children
+
+
+def set_plan_risk(text: str, level: str) -> str:
+    """The plan with its Risk section saying `level`, added after the goal if it has none."""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith("## ") and line[3:].strip().lower() in RISK_HEADINGS:
+            end = index + 1
+            while end < len(lines) and not lines[end].startswith("## "):
+                end += 1
+            lines[index + 1 : end] = [level, ""]
+            return "\n".join(lines).rstrip() + "\n"
+    for index, line in enumerate(lines):
+        if line.startswith("## ") and line[3:].strip().lower() in DONE_WHEN_HEADINGS:
+            lines[index:index] = ["## Risk", level, ""]
+            return "\n".join(lines).rstrip() + "\n"
+    return text.rstrip() + f"\n\n## Risk\n{level}\n"
+
+
+def check_plan(
+    text: str,
+    task: Task,
+    *,
+    risk: str | None = None,
+    max_children: int = 3,
+    children: str = SPLIT_ALLOWED,
+) -> PlanCheck:
+    """What, if anything, is missing from a plan. An empty list of problems means it's complete.
+
+    `risk` is the task's level, if known: a high-risk plan needs a risks section. `children`
+    says whether the plan may split the task into child tasks (SPLIT_ALLOWED, SPLIT_IS_CHILD
+    or SPLIT_DONE).
+    """
     result = PlanCheck()
     if not text.strip():
         result.problems.append("plan.md is empty")
@@ -93,7 +181,43 @@ def check_plan(text: str, task: Task) -> PlanCheck:
     for item in task_criteria(task):
         if not any(_normal(item) in plan_item for plan_item in kept):
             result.problems.append(f"it leaves out your 'done when' item: {item}")
+    if plan.risk_text and plan.risk is None:
+        result.problems.append(
+            f"its Risk section must start with low, normal or high (it says: "
+            f"{plan.risk_text.splitlines()[0][:60]})"
+        )
+    if risk == HIGH and not plan.risks:
+        result.problems.append(
+            "it's high risk, so it needs a `## Risks` section saying what could go wrong"
+        )
+    if plan.children_text and children != SPLIT_DONE:
+        result.problems.extend(_child_problems(plan, max_children, children))
     return result
+
+
+def _child_problems(plan: Plan, max_children: int, children: str) -> list[str]:
+    if children == SPLIT_IS_CHILD:
+        return ["it lists child tasks, but this task is itself a child task and can't be split"]
+    count = len(plan.children)
+    if count < 2:
+        return [
+            "its Child tasks section needs 2 or more child tasks, each a `### Title`, a "
+            'description, then a "Done when:" list (or leave the section out)'
+        ]
+    problems = []
+    if count > max_children:
+        problems.append(
+            f"it lists {count} child tasks; the most is {max_children} (max_child_tasks)"
+        )
+    for number, child in enumerate(plan.children, 1):
+        name = f"child task {number}" + (f" ({child.title})" if child.title else "")
+        if not child.title:
+            problems.append(f"{name} has no title")
+        if not child.what:
+            problems.append(f"{name} has no description")
+        if not child.done_when:
+            problems.append(f'{name} has no "Done when:" items')
+    return problems
 
 
 def task_criteria(task: Task) -> list[str]:
@@ -333,5 +457,9 @@ def close_check(store: Store, task_id: str, open_questions: bool) -> list[Missin
         missing.append(Missing("high-risk work needs your sign-off", "awaiting_signoff"))
     if open_questions:
         missing.append(Missing("the worker left questions open", "working"))
-    # Child tasks come with the orchestrator (M6); until then a task has none.
+    unfinished = [child.id for child in store.children(task_id) if child.state != "done"]
+    if unfinished:
+        missing.append(
+            Missing(f"its child tasks aren't all done ({', '.join(unfinished)})", "working")
+        )
     return missing

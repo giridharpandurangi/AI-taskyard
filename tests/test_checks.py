@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 from ai_taskyard.checks import (
+    SPLIT_DONE,
+    SPLIT_IS_CHILD,
     check_plan,
     close_check,
     evidence_check,
@@ -13,6 +15,7 @@ from ai_taskyard.checks import (
     parse_plan,
     path_matches,
     read_verdict,
+    set_plan_risk,
     task_criteria,
 )
 from ai_taskyard.config import Project
@@ -384,3 +387,113 @@ def test_close_check_high_risk_and_questions(store):
     ]
     store.add_check("T-0001", 1, "signoff", True, "")
     assert close_check(store, "T-0001", open_questions=False) == []
+
+
+# --- risk and child tasks in the plan (M6) ------------------------------------------------------
+
+SPLIT_PLAN = (
+    GOOD_PLAN
+    + """
+## Child tasks
+
+### 1. Add a retry helper
+A small function that retries a call with backoff.
+
+Done when:
+- The helper retries up to 3 times.
+- The delay doubles each time.
+
+### 2. Use the helper in the upload step
+Wrap the upload call with the helper.
+
+**Done when:**
+- Upload retries up to 3 times on connection errors.
+"""
+)
+
+
+def test_parse_plan_reads_risk_and_child_tasks():
+    plan = parse_plan(SPLIT_PLAN)
+    assert plan.risk == "normal"
+    assert plan.risks.startswith("- Retrying")
+    assert [c.title for c in plan.children] == [
+        "Add a retry helper",
+        "Use the helper in the upload step",
+    ]
+    assert plan.children[0].what == "A small function that retries a call with backoff."
+    assert plan.children[0].done_when == [
+        "The helper retries up to 3 times.",
+        "The delay doubles each time.",
+    ]
+    assert plan.children[1].done_when == ["Upload retries up to 3 times on connection errors."]
+    assert check_plan(SPLIT_PLAN, task()).ok
+
+
+def test_risk_section_must_be_a_level():
+    plan = GOOD_PLAN.replace("## Risk\nnormal", "## Risk\nmedium-ish")
+    assert parse_plan(plan).risk is None
+    assert check_plan(plan, task()).problems == [
+        "its Risk section must start with low, normal or high (it says: medium-ish)"
+    ]
+    assert parse_plan(GOOD_PLAN.replace("## Risk\nnormal", "## Risk\n**High**: CI")).risk == (
+        "high"
+    )
+
+
+def test_a_high_risk_plan_needs_a_risks_section():
+    plan = GOOD_PLAN.split("## Risks")[0]
+    assert check_plan(plan, task()).ok
+    expected = ["it's high risk, so it needs a `## Risks` section saying what could go wrong"]
+    assert check_plan(plan, task(), risk="high").problems == expected
+    assert check_plan(GOOD_PLAN, task(), risk="high").ok
+
+
+def test_child_tasks_are_checked():
+    too_many = SPLIT_PLAN + "\n### 3. Third\nMore.\n\nDone when:\n- x\n"
+    assert check_plan(too_many, task(), max_children=2).problems == [
+        "it lists 3 child tasks; the most is 2 (max_child_tasks)"
+    ]
+    one = GOOD_PLAN + "\n## Child tasks\n\n### Only one\nAll of it.\n\nDone when:\n- x\n"
+    assert "needs 2 or more child tasks" in check_plan(one, task()).problems[0]
+    thin = GOOD_PLAN + "\n## Child tasks\n\n### First\n\n### \nSecond.\n"
+    assert check_plan(thin, task()).problems == [
+        "child task 1 (First) has no description",
+        'child task 1 (First) has no "Done when:" items',
+        "child task 2 has no title",
+        'child task 2 has no "Done when:" items',
+    ]
+
+
+def test_a_child_task_cant_be_split_again():
+    assert check_plan(SPLIT_PLAN, task(), children=SPLIT_IS_CHILD).problems == [
+        "it lists child tasks, but this task is itself a child task and can't be split"
+    ]
+    assert check_plan(SPLIT_PLAN, task(), max_children=1, children=SPLIT_DONE).ok
+
+
+def test_set_plan_risk_rewrites_or_adds_the_section():
+    raised = set_plan_risk(GOOD_PLAN, "high")
+    assert parse_plan(raised).risk == "high"
+    assert "## Risk\nhigh\n\n## Done when" in raised
+    without = GOOD_PLAN.replace("## Risk\nnormal\n\n", "")
+    added = set_plan_risk(without, "low")
+    assert "## Risk\nlow\n\n## Done when" in added
+    assert parse_plan(set_plan_risk("## Goal\nx\n", "normal")).risk == "normal"
+
+
+def test_close_check_waits_for_child_tasks(store):
+    store.add_check("T-0001", 1, "verifier", True, "")
+    store.add_check("T-0001", 1, "tests", True, "")
+    child = store.create_task(
+        title="Child",
+        project="app",
+        source="cli",
+        source_id=store.new_source("cli"),
+        trust="trusted",
+        risk=None,
+        parent_id="T-0001",
+    )
+    missing = close_check(store, "T-0001", open_questions=False)
+    assert [(m.what, m.back_to) for m in missing] == [
+        (f"its child tasks aren't all done ({child.id})", "working")
+    ]
