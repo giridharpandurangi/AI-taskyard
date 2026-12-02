@@ -302,7 +302,14 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 # Files a task folder can hold (SPEC.md 9.2), shown by `show` when they exist.
-TASK_DETAIL_FILES = ("preflight.md", "plan.md", "progress.md", "questions.md", "report.md")
+TASK_DETAIL_FILES = (
+    "preflight.md",
+    "plan.md",
+    "progress.md",
+    "questions.md",
+    "report.md",
+    "notes.md",
+)
 
 
 def cmd_show(args: argparse.Namespace) -> int:
@@ -310,6 +317,8 @@ def cmd_show(args: argparse.Namespace) -> int:
         row = store.get_task(args.task_id)
         events = store.events(row.id)
         folder = store.task_dir(row.id)
+        work = store.get_work(row.id)
+        checks = store.checks_for(row.id)
 
     print(f"{row.id}  {row.title}")
     print(f"State:    {row.state} (since {_when(row.updated)})")
@@ -320,6 +329,9 @@ def cmd_show(args: argparse.Namespace) -> int:
     originals = sorted(p.name for p in (folder / "source").glob("*")) if folder.exists() else []
     if originals:
         print(f"Original: {', '.join(originals)}")
+    if work is not None:
+        where = f"worktree {work.worktree}" if work.worktree.exists() else "worktree removed"
+        print(f"Branch:   {work.branch} ({where})")
 
     for name in ("task.md", *TASK_DETAIL_FILES):
         path = folder / name
@@ -331,6 +343,14 @@ def cmd_show(args: argparse.Namespace) -> int:
         print()
         print(f"--- {path.name} ---")
         print(path.read_text(encoding="utf-8").rstrip())
+
+    if checks:
+        print()
+        print("Checks:")
+        width = max(len(check.kind) for check in checks)
+        for check in checks:
+            result = "passed" if check.passed else "FAILED"
+            print(f"  round {check.round}  {check.kind:<{width}}  {result}  {check.detail}")
 
     print()
     print("History:")

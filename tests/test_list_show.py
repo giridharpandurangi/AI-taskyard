@@ -61,6 +61,18 @@ def test_show_lists_later_files_when_present(run, home):
     assert "--- plan.md ---" in out
     assert "--- verdict-1.json ---" in out
     assert "--- preflight.md ---" not in out
+    assert "Checks:" not in out
+    assert "Branch:" not in out
+
+
+def test_show_lists_checks_and_branch(run, home):
+    run("add", "Fix it", "--project", "example-app")
+    with Store.open(home) as store:
+        store.add_check("T-0001", 1, "evidence", True, "looks right")
+        store.add_check("T-0001", 1, "verifier", False, "not met: it works")
+    _, out, _ = run("show", "T-0001")
+    assert "Checks:\n  round 1  evidence  passed  looks right\n" in out
+    assert "  round 1  verifier  FAILED  not met: it works\n" in out
 
 
 def test_show_unknown_task(run):

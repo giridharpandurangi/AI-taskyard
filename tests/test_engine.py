@@ -366,10 +366,17 @@ def test_touching_a_high_risk_path_needs_your_signoff(home, run):
     assert task_state(home, task_id) == "awaiting_signoff"
     with Store.open(home) as store:
         assert store.get_task(task_id).risk == "high"
+    _, out, _ = run_cli(home, run, "show", task_id)
+    worktree = home / "worktrees" / task_id
+    assert f"Branch:   ai-taskyard/{task_id} (worktree {worktree})" in out  # for your review
+    assert "round 1  tests     passed" in out
     code, out, _ = run_cli(home, run, "signoff", task_id)
     assert code == 0
     run_engine(home, runner_setup)
     assert task_state(home, task_id) == "done"
+    _, out, _ = run_cli(home, run, "show", task_id)
+    assert f"Branch:   ai-taskyard/{task_id} (worktree removed)" in out
+    assert "round 1  signoff   passed" in out
 
 
 def test_send_back_restarts_the_worker_with_your_notes(home, run):
