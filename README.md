@@ -6,7 +6,54 @@ worker agents do them in isolated git worktrees, and an independent verifier che
 the result before anything counts as done. What was learned is saved for next time,
 and a daily log records what happened.
 
-> **Status:** design phase. There is nothing to install yet. See [SPEC.md](SPEC.md).
+> **Status:** early development. Milestone M1 (the skeleton) is built: you can add tasks
+> from the command line or an inbox folder, and list and inspect them. No AI runs yet.
+> The design is in [SPEC.md](SPEC.md); the build order is in its section 11.
+
+## Try it
+
+You need Python 3.12 or newer and git. From this folder:
+
+```sh
+python -m venv .venv
+source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+```
+
+Create a workspace (the folder where AI Taskyard keeps its tasks and settings,
+`~/ai-taskyard-home` by default):
+
+```sh
+ai-taskyard init
+```
+
+Add a task from the command line, then look at it:
+
+```sh
+ai-taskyard add "Fix the login page" --project example-app
+ai-taskyard list
+ai-taskyard show T-0001
+```
+
+Or drop a text file into the inbox folder, and check the inbox once:
+
+```sh
+echo "Speed up the search page" > ~/ai-taskyard-home/inbox/search.txt
+ai-taskyard run --once
+ai-taskyard list
+```
+
+`example-app` is the sample project in `~/ai-taskyard-home/config.toml`. List your own
+git repositories there under `[projects.NAME]`. Nothing touches them yet.
+
+To use another workspace, pass `--workspace PATH` or set `AI_TASKYARD_HOME`.
+
+Run the tests and the linter:
+
+```sh
+pytest
+ruff check . && ruff format --check .
+```
 
 ## What it will do
 
