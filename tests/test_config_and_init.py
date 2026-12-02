@@ -1,3 +1,4 @@
+import re
 import tomllib
 from pathlib import Path
 
@@ -96,3 +97,74 @@ def test_defaults_when_sections_missing(tmp_path):
     assert config.projects == {}
     assert config.cli_trusted is True
     assert config.folder.trusted is True
+
+
+def test_project_settings(tmp_path):
+    (tmp_path / "config.toml").write_text(
+        r"""
+[projects.app]
+path = "~/code/app"
+base_branch = "develop"
+test_command = "make test"
+lint_command = "make lint"
+required_env = ["APP_URL", "APP_KEY"]
+preflight_commands = ["make deps-check"]
+forbidden_paths = [".env"]
+high_risk_paths = ["deploy/"]
+failed_test_patterns = ['^BROKEN: (\S+)']
+test_timeout_minutes = 10
+""",
+        encoding="utf-8",
+    )
+    project = load_config(tmp_path).projects["app"]
+    assert project.path == Path("~/code/app").expanduser()
+    assert project.base_branch == "develop"
+    assert project.test_command == "make test"
+    assert project.required_env == ["APP_URL", "APP_KEY"]
+    assert project.preflight_commands == ["make deps-check"]
+    assert project.failed_test_patterns == [r"^BROKEN: (\S+)"]
+    assert project.test_timeout_minutes == 10
+
+
+def test_project_defaults(tmp_path):
+    (tmp_path / "config.toml").write_text("[projects.app]\npath = '/x'\n", encoding="utf-8")
+    project = load_config(tmp_path).projects["app"]
+    assert project.test_command is None
+    assert project.required_env == []
+    assert project.test_timeout_minutes == 30
+
+
+def test_limits(tmp_path):
+    (tmp_path / "config.toml").write_text(
+        "[limits]\nmax_workers = 4\ndaily_max_runtime_hours = 2.5\n", encoding="utf-8"
+    )
+    limits = load_config(tmp_path).limits
+    assert limits.max_workers == 4
+    assert limits.daily_max_runtime_hours == 2.5
+    assert limits.daily_max_runs == 100  # default kept
+
+
+def test_example_config_limits_match_defaults(tmp_path):
+    from ai_taskyard.config import Limits
+
+    write_example_config(tmp_path)
+    assert load_config(tmp_path).limits == Limits()
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("[projects.app]\npath = '/x'\ntest_cmd = 'x'", "unknown settings: test_cmd"),
+        ("[projects.app]\npath = '/x'\nrequired_env = 'A'", "must be a list of text"),
+        ("[projects.app]\npath = '/x'\ntest_command = 3", "must be text in quotes"),
+        ("[projects.app]\npath = '/x'\nfailed_test_patterns = ['x']", "need a (group)"),
+        ("[projects.app]\npath = '/x'\nfailed_test_patterns = ['(']", "failed_test_patterns"),
+        ("[limits]\nmax_workers = 0", "must be a number above 0"),
+        ("[limits]\nmax_workers = true", "must be a number above 0"),
+        ("[limits]\nworkers = 2", "unknown settings: workers"),
+    ],
+)
+def test_project_and_limit_mistakes(tmp_path, text, message):
+    (tmp_path / "config.toml").write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        load_config(tmp_path)

@@ -26,6 +26,45 @@ class Project:
     name: str
     path: Path
     base_branch: str = "main"
+    test_command: str | None = None
+    lint_command: str | None = None
+    required_env: list[str] = field(default_factory=list)  # names only; values stay in your env
+    preflight_commands: list[str] = field(default_factory=list)
+    forbidden_paths: list[str] = field(default_factory=list)
+    high_risk_paths: list[str] = field(default_factory=list)
+    # How to spot the name of a failing test in the test output (regular expressions with one
+    # (group) around the name). Empty means the built-in patterns for common test tools.
+    failed_test_patterns: list[str] = field(default_factory=list)
+    test_timeout_minutes: int = 30
+
+
+PROJECT_KEYS = {
+    "path",
+    "base_branch",
+    "test_command",
+    "lint_command",
+    "required_env",
+    "preflight_commands",
+    "forbidden_paths",
+    "high_risk_paths",
+    "failed_test_patterns",
+    "test_timeout_minutes",
+}
+
+
+@dataclass
+class Limits:
+    """[limits] in config.toml, with the defaults from SPEC.md section 12."""
+
+    max_workers: int = 2
+    worker_run_minutes: int = 60
+    worker_startup_seconds: int = 120
+    max_worker_attempts: int = 3
+    max_child_tasks: int = 3
+    decision_batch: int = 5
+    decision_wait_minutes: int = 60
+    daily_max_runs: int = 100
+    daily_max_runtime_hours: float = 8.0
 
 
 @dataclass
@@ -41,6 +80,7 @@ class Config:
     projects: dict[str, Project] = field(default_factory=dict)
     cli_trusted: bool = True
     folder: FolderIntake = field(default_factory=FolderIntake)
+    limits: Limits = field(default_factory=Limits)
     raw: dict = field(default_factory=dict)  # everything, including sections for later milestones
 
 
@@ -95,14 +135,7 @@ def _parse(workspace: Path, raw: dict) -> Config:
             )
         if not isinstance(table, dict):
             raise ConfigError(f"[projects.{name}] must be a table")
-        project_path = table.get("path")
-        if not isinstance(project_path, str) or not project_path.strip():
-            raise ConfigError(f"[projects.{name}] needs a path")
-        projects[name] = Project(
-            name=name,
-            path=Path(project_path).expanduser(),
-            base_branch=_string(table, "base_branch", f"projects.{name}", "main"),
-        )
+        projects[name] = _parse_project(name, table)
 
     intake = _table(raw, "intake")
     cli = _table(intake, "cli", "intake.cli")
@@ -116,8 +149,54 @@ def _parse(workspace: Path, raw: dict) -> Config:
             trusted=_bool(folder, "trusted", "intake.folder", True),
             import_existing=_bool(folder, "import_existing", "intake.folder", False),
         ),
+        limits=_parse_limits(_table(raw, "limits")),
         raw=raw,
     )
+
+
+def _parse_project(name: str, table: dict) -> Project:
+    label = f"projects.{name}"
+    unknown = sorted(set(table) - PROJECT_KEYS)
+    if unknown:
+        raise ConfigError(f"[{label}] has unknown settings: {', '.join(unknown)}")
+    project_path = table.get("path")
+    if not isinstance(project_path, str) or not project_path.strip():
+        raise ConfigError(f"[{label}] needs a path")
+    patterns = _string_list(table, "failed_test_patterns", label)
+    for pattern in patterns:
+        try:
+            groups = re.compile(pattern).groups
+        except re.error as exc:
+            raise ConfigError(f"[{label}] failed_test_patterns: {pattern!r} ({exc})") from None
+        if groups < 1:
+            raise ConfigError(f"[{label}] failed_test_patterns need a (group) around the name")
+    return Project(
+        name=name,
+        path=Path(project_path).expanduser(),
+        base_branch=_string(table, "base_branch", label, "main"),
+        test_command=_optional_string(table, "test_command", label),
+        lint_command=_optional_string(table, "lint_command", label),
+        required_env=_string_list(table, "required_env", label),
+        preflight_commands=_string_list(table, "preflight_commands", label),
+        forbidden_paths=_string_list(table, "forbidden_paths", label),
+        high_risk_paths=_string_list(table, "high_risk_paths", label),
+        failed_test_patterns=patterns,
+        test_timeout_minutes=int(_number(table, "test_timeout_minutes", label, 30)),
+    )
+
+
+def _parse_limits(table: dict) -> Limits:
+    defaults = Limits()
+    known = set(vars(defaults))
+    unknown = sorted(set(table) - known)
+    if unknown:
+        raise ConfigError(f"[limits] has unknown settings: {', '.join(unknown)}")
+    values = {}
+    for key in known:
+        default = getattr(defaults, key)
+        value = _number(table, key, "limits", default)
+        values[key] = value if isinstance(default, float) else int(value)
+    return Limits(**values)
 
 
 def _table(parent: dict, key: str, label: str | None = None) -> dict:
@@ -131,6 +210,29 @@ def _bool(table: dict, key: str, label: str, default: bool) -> bool:
     value = table.get(key, default)
     if not isinstance(value, bool):
         raise ConfigError(f"[{label}] {key} must be true or false")
+    return value
+
+
+def _optional_string(table: dict, key: str, label: str) -> str | None:
+    value = table.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ConfigError(f"[{label}] {key} must be text in quotes")
+    return value.strip() or None
+
+
+def _string_list(table: dict, key: str, label: str) -> list[str]:
+    value = table.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise ConfigError(f'[{label}] {key} must be a list of text, like ["a", "b"]')
+    return [v.strip() for v in value]
+
+
+def _number(table: dict, key: str, label: str, default: float) -> float:
+    value = table.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+        raise ConfigError(f"[{label}] {key} must be a number above 0")
     return value
 
 
