@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -207,6 +207,13 @@ class Store:
             )
         return source_id
 
+    def set_source_path(self, source_id: str, stored_path: str) -> None:
+        """Record where the original input now lives (relative to the workspace)."""
+        with self._transaction():
+            self._db.execute(
+                "UPDATE sources SET stored_path = ? WHERE id = ?", (stored_path, source_id)
+            )
+
     def finish_source(self, source_id: str) -> None:
         """Mark an input as fully turned into tasks."""
         with self._transaction():
@@ -240,7 +247,7 @@ class Store:
         priority: str = "normal",
         what: str = "",
         done_when: str = "",
-        source_files: Iterable[Path] = (),
+        source_files: Mapping[str, Path] | None = None,
         source_texts: Mapping[str, str] | None = None,
         note: str = "",
     ) -> Task:
@@ -266,8 +273,8 @@ class Store:
             folder = self.task_dir(task.id)
             source_folder = folder / "source"
             source_folder.mkdir(parents=True, exist_ok=True)
-            for path in source_files:
-                shutil.copy2(path, source_folder / path.name)
+            for name, path in (source_files or {}).items():
+                shutil.copy2(path, source_folder / name)
             for name, content in (source_texts or {}).items():
                 _write_text(source_folder / name, content)
             _write_text(folder / "task.md", text)

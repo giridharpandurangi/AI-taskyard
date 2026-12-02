@@ -33,11 +33,19 @@ class IncomingItem:
     source_id: str
     trusted: bool
     file: Path | None = None  # the original input, if it is a file
+    file_name: str = ""  # its original name, if the adapter renamed it
     typed_text: str = ""  # input typed on the command line
     title: str | None = None  # set by the adapter if it knows it (e.g. typed on the CLI)
     project: str | None = None
     risk: str | None = None
     notes: list[str] = field(default_factory=list)
+
+    @property
+    def name(self) -> str:
+        """The original file name, or an empty string for typed input."""
+        if self.file is None:
+            return ""
+        return self.file_name or self.file.name
 
 
 class Adapter(Protocol):
@@ -84,7 +92,7 @@ def accept(store: Store, config: Config, item: IncomingItem) -> list[Task]:
         risk = "normal"  # tasks from untrusted sources are never low risk (SPEC.md 6.2)
     priority = _choice(content.meta, "priority", PRIORITIES, notes) or "normal"
 
-    source_files = [item.file] if item.file else []
+    source_files = {item.name: item.file} if item.file else None
     source_texts = {"typed.txt": item.typed_text + "\n"} if item.typed_text else None
     task = store.create_task(
         title=content.title,
@@ -98,7 +106,7 @@ def accept(store: Store, config: Config, item: IncomingItem) -> list[Task]:
         done_when=content.done_when,
         source_files=source_files,
         source_texts=source_texts,
-        note=f"from {item.adapter}" + (f" ({item.file.name})" if item.file else ""),
+        note=f"from {item.adapter}" + (f" ({item.name})" if item.file else ""),
     )
     for note in notes:
         store.add_note(task.id, note)
@@ -120,7 +128,7 @@ def _read(item: IncomingItem) -> _Content:
         result = read_file(item.file)
         readable = result.readable
         if result.note:
-            notes.append(f"{item.file.name}: {result.note}")
+            notes.append(f"{item.name}: {result.note}")
         text = result.text
     else:
         text = item.typed_text
@@ -140,7 +148,7 @@ def _read(item: IncomingItem) -> _Content:
 
     title = item.title or _text_field(meta, "title") or _title_from_text(body)
     if not title and item.file is not None:
-        title = item.file.stem
+        title = Path(item.name).stem
     title = _one_line(title or "Untitled task")
     if not what:
         what = title

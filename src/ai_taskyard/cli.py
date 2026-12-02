@@ -15,6 +15,7 @@ from ai_taskyard.config import (
     write_example_config,
 )
 from ai_taskyard.intake.cli_input import AddError, add_from_cli
+from ai_taskyard.loop import run_once
 from ai_taskyard.models import RISK_LEVELS, STATES
 from ai_taskyard.store import InvalidMove, Store, TaskNotFound, WorkspaceError
 
@@ -61,6 +62,32 @@ def cmd_add(args: argparse.Namespace) -> int:
         print(f"  project: {task.project}  risk: {task.risk or 'not set yet'}  state: {row.state}")
         if row.state == "awaiting_approval":
             print(f"  waiting for your OK: {store.events(task.id)[-1].message}")
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    if not args.once:
+        raise CommandError(
+            "the full run loop comes in milestone M4. For now, check the inbox once with "
+            "`ai-taskyard run --once`."
+        )
+    workspace = resolve_workspace(args.workspace)
+    with Store.open(workspace) as store:
+        config = load_config(workspace)
+        report = run_once(store, config)
+        if not report.folder_enabled:
+            print("Folder inbox is switched off in config.toml ([intake.folder] enabled).")
+            return 0
+        if not report.tasks:
+            print(f"Folder inbox: nothing new in {store.inbox_dir}")
+            return 0
+        count = len(report.tasks)
+        print(f"Folder inbox: {count} new task{'s' if count != 1 else ''}")
+        for task in report.tasks:
+            row = store.get_task(task.id)
+            print(f"  {task.id}  {row.state:<17}  {task.title}")
+            if row.state == "awaiting_approval":
+                print(f"           {store.events(task.id)[-1].message}")
     return 0
 
 
@@ -164,6 +191,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     show = command("show", cmd_show, "show a task, its files and its history")
     show.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
+
+    run = command("run", cmd_run, "check the inbox and turn new files into tasks")
+    run.add_argument("--once", action="store_true", help="check once and exit")
     return parser
 
 

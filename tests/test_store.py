@@ -82,7 +82,7 @@ def test_task_folder_and_file(store):
 def test_source_files_are_copied(store, tmp_path):
     original = tmp_path / "request.txt"
     original.write_text("please fix", encoding="utf-8")
-    task = add(store, source_files=[original])
+    task = add(store, source_files={"request.txt": original})
     assert (store.task_dir(task.id) / "source" / "request.txt").read_text() == "please fix"
     assert original.exists()
 
