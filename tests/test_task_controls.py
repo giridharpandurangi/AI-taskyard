@@ -78,7 +78,7 @@ def test_retry_a_task_that_needs_you(run, home):
     run("add", "Fix the header", "--project", "example-app")
     _, out, _ = run("run", "--once")  # the test config's repo doesn't exist
     assert state(home, "T-0001") == "needs_you"
-    assert "ai-taskyard retry T-xxxx" in out
+    assert "fix what it needs, then retry T-0001" in out
     code, out, _ = run("retry", "T-0001")
     assert code == 0
     assert "T-0001 is back in the queue" in out

@@ -7,7 +7,6 @@ import pytest
 from ai_taskyard import preflight
 from ai_taskyard.config import load_config
 from ai_taskyard.intake.cli_input import add_from_cli
-from ai_taskyard.loop import free_slots, next_in_queue, run_once
 from ai_taskyard.preflight import NEEDS_YOU, READY, WAIT, RunnerChecks, run_preflight
 from ai_taskyard.runners import RunnerSetup
 from ai_taskyard.runners.base import REQUIRED_ROLES, CheckResult
@@ -284,76 +283,3 @@ def test_a_surprise_error_never_leaves_a_task_stuck(workspace, monkeypatch):
     assert state == NEEDS_YOU
     assert "preflight itself failed: RuntimeError: disk on fire" in result.reason
     assert "disk on fire" in report(workspace, task_id)
-
-
-# --- the run loop ----------------------------------------------------------------------------
-
-
-def once(home, checks: RunnerChecks | None = None):
-    with Store.open(home) as store:
-        return run_once(store, load_config(home), settle_seconds=0, runner_checks=checks)
-
-
-def states(home) -> dict[str, str]:
-    with Store.open(home) as store:
-        return {row.id: row.state for row in store.list_tasks()}
-
-
-def test_only_as_many_tasks_as_free_slots_leave_the_queue(workspace, repo):
-    write_config(workspace, repo, limits="max_workers = 1")
-    first, second = add(workspace), add(workspace, "Second")
-    checks, runner = runners()
-    result = once(workspace, checks)
-    assert [r.task_id for r in result.preflight] == [first]
-    assert states(workspace) == {first: "planning", second: "queued"}
-    assert result.still_queued == 1
-    assert once(workspace, checks).preflight == []  # the slot is still taken
-    assert runner.checks == 1
-
-
-def test_a_task_that_needs_you_frees_its_slot(workspace, repo):
-    write_config(workspace, repo, limits="max_workers = 1")
-    first, second = add(workspace), add(workspace, "Second")
-    (workspace / "worktrees" / first).mkdir()  # only the first one is blocked
-    once(workspace, runners()[0])
-    assert states(workspace) == {first: NEEDS_YOU, second: "planning"}
-
-
-def test_runners_are_asked_once_per_pass(workspace):
-    add(workspace), add(workspace, "Second")
-    checks, runner = runners()
-    assert len(once(workspace, checks).preflight) == 2
-    assert runner.checks == 1
-
-
-def test_high_priority_leaves_the_queue_first(workspace):
-    first, urgent = add(workspace), add(workspace, "Urgent")
-    with Store.open(workspace) as store:
-        store._db.execute("UPDATE tasks SET priority = 'high' WHERE id = ?", (urgent,))
-        store._db.commit()
-        assert [row.id for row in next_in_queue(store)] == [urgent, first]
-        assert free_slots(store, load_config(workspace)) == 2
-
-
-def test_an_interrupted_preflight_runs_again(workspace):
-    task_id = add(workspace)
-    with Store.open(workspace) as store:
-        store.set_state(task_id, "preflight", "readiness checks started")  # then a crash
-    result = once(workspace, runners()[0])
-    assert result.interrupted == [task_id]
-    assert states(workspace) == {task_id: "planning"}
-
-
-def test_run_once_prints_preflight_results(run, home):
-    # The test config has no runners and no repo, so the task needs you.
-    code, out, _ = run("add", "Fix the header", "--project", "example-app")
-    code, out, _ = run("run", "--once")
-    assert code == 0
-    assert "Preflight: 1 task checked" in out
-    assert "T-0001  needs_you" in out
-    assert "doesn't exist" in out
-    code, out, _ = run("show", "T-0001")
-    assert "# Preflight for T-0001" in out
-    assert "Result: **needs you**" in out
-    code, out, _ = run("run", "--once")
-    assert "Preflight: no queued tasks." in out

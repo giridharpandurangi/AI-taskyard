@@ -18,9 +18,11 @@ from ai_taskyard.config import (
 )
 from ai_taskyard.doctor import FAIL, OK, WARN, count, run_doctor
 from ai_taskyard.intake.cli_input import AddError, add_from_cli
-from ai_taskyard.loop import IntakeReport, RunReport, run_once
+from ai_taskyard.loop import Engine, Step
 from ai_taskyard.models import FINAL_STATES, RISK_LEVELS, STATES
-from ai_taskyard.store import InvalidMove, Store, TaskNotFound, TaskRow, WorkspaceError
+from ai_taskyard.roles.worker import add_note
+from ai_taskyard.runlock import RunLock
+from ai_taskyard.store import InvalidMove, Store, TaskNotFound, TaskRow, WorkspaceError, now
 from ai_taskyard.taskwork import cleanup
 from ai_taskyard.worktrees import WorktreeError
 
@@ -96,54 +98,56 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    if not args.once:
-        raise CommandError(
-            "the full run loop comes in milestone M4. For now, check the inbox once with "
-            "`ai-taskyard run --once`."
-        )
     workspace = resolve_workspace(args.workspace)
     with Store.open(workspace) as store:
         config = load_config(workspace)
-        report = run_once(store, config)
-        _print_intake(store, report.intake)
-        _print_preflight(report)
+        lock = RunLock(workspace)
+        if not lock.acquire():
+            raise CommandError("another `ai-taskyard run` is already working on this workspace")
+        with lock:
+            engine = Engine(store, config, on_step=_print_step)
+            if not config.folder.enabled:
+                print("The folder inbox is switched off in config.toml ([intake.folder] enabled).")
+            if args.once:
+                engine.run_until_idle()
+                _print_summary(store)
+            else:
+                print(f"AI Taskyard is running on {workspace}. Press Ctrl-C to stop.")
+                engine.run_forever()
+                print("Stopped.")
     return 0
 
 
-def _print_intake(store: Store, intake: IntakeReport) -> None:
-    if not intake.folder_enabled:
-        print("Folder inbox is switched off in config.toml ([intake.folder] enabled).")
-        return
-    if not intake.tasks:
-        print(f"Folder inbox: nothing new in {store.inbox_dir}")
-        return
-    print(f"Folder inbox: {_plural(len(intake.tasks), 'new task')}")
-    for task in intake.tasks:
-        print(f"  {task.id}  {intake.states[task.id]:<17}  {task.title}")
-        if task.id in intake.waiting_because:
-            print(f"           {intake.waiting_because[task.id]}")
+def _print_step(step: Step) -> None:
+    first, *rest = step.text.splitlines() or [""]
+    print(f"{now():%H:%M:%S}  {step.task_id}  {first}", flush=True)
+    for line in rest:
+        print(f"{'':18}{line}", flush=True)
 
 
-def _print_preflight(report: RunReport) -> None:
+# What you can do about a task waiting for you, by state.
+_YOUR_MOVE = {
+    "awaiting_approval": "approve {id} or reject {id}",
+    "awaiting_signoff": "signoff {id} or send-back {id} --notes ...",
+    "needs_you": "show {id}, fix what it needs, then retry {id}",
+}
+
+
+def _print_summary(store: Store) -> None:
+    rows = store.list_tasks()
+    if not rows:
+        print("No tasks yet.")
+        return
+    counts = {state: sum(1 for r in rows if r.state == state) for state in STATES}
+    shown = ", ".join(f"{n} {state}" for state, n in counts.items() if n)
     print()
-    for task_id in report.interrupted:
-        print(f"{task_id}: its last preflight was interrupted, so it went back to the queue.")
-    if not report.preflight:
-        if report.still_queued and not report.free_slots:
-            print(
-                f"Preflight: no free worker slots, {_plural(report.still_queued, 'task')} queued."
-            )
-        else:
-            print("Preflight: no queued tasks.")
-        return
-    print(f"Preflight: {_plural(len(report.preflight), 'task')} checked")
-    for result in report.preflight:
-        print(f"  {result.task_id}  {result.next_state:<17}  {result.reason}")
-    if any(result.next_state != "planning" for result in report.preflight):
-        print("  Details are in each task's preflight.md (ai-taskyard show T-xxxx).")
-        print("  Once you've fixed a problem: ai-taskyard retry T-xxxx")
-    if report.still_queued:
-        print(f"  {_plural(report.still_queued, 'task')} still queued.")
+    print(f"Nothing more to do for now. Tasks: {shown}.")
+    waiting = [r for r in rows if r.state in _YOUR_MOVE]
+    if waiting:
+        print("Waiting for you:")
+        for row in waiting:
+            move = _YOUR_MOVE[row.state].format(id=row.id)
+            print(f"  {row.id}  {row.state:<17}  ai-taskyard {move}")
 
 
 def _plural(count: int, noun: str) -> str:
@@ -209,6 +213,36 @@ def cmd_task_control(args: argparse.Namespace) -> int:
         store.set_state(row.id, control.to_state, control.message)
     print(control.done.format(id=row.id))
     return 0
+
+
+def cmd_signoff(args: argparse.Namespace) -> int:
+    with Store.open(resolve_workspace(args.workspace)) as store:
+        row = _awaiting_signoff(store, args.task_id, "signoff")
+        store.add_check(row.id, store.latest_round(row.id), "signoff", True, "signed off by you")
+        store.set_state(row.id, "closing", "signed off by you")
+    print(f"Signed off {row.id}. `ai-taskyard run` closes it.")
+    return 0
+
+
+def cmd_send_back(args: argparse.Namespace) -> int:
+    notes = args.notes.strip()
+    if not notes:
+        raise CommandError("say what the worker should change, with --notes")
+    with Store.open(resolve_workspace(args.workspace)) as store:
+        row = _awaiting_signoff(store, args.task_id, "send-back")
+        add_note(store, row.id, "Sent back by you", notes)
+        store.set_state(row.id, "working", f"sent back by you: {notes.splitlines()[0]}")
+    print(f"Sent {row.id} back to the worker with your notes. `ai-taskyard run` restarts it.")
+    return 0
+
+
+def _awaiting_signoff(store: Store, task_id: str, command: str) -> TaskRow:
+    row = store.get_task(task_id)
+    if row.state != "awaiting_signoff":
+        raise CommandError(
+            f"{row.id} is {row.state}; `{command}` only works on a task waiting for your sign-off"
+        )
+    return row
 
 
 # While a task is in one of these states, its worktree is in use or waiting for your review.
@@ -363,11 +397,19 @@ def build_parser() -> argparse.ArgumentParser:
         control = command(name, cmd_task_control, help_text)
         control.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
 
+    signoff = command("signoff", cmd_signoff, "sign off a high-risk task that passed its checks")
+    signoff.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
+    send_back = command("send-back", cmd_send_back, "send a high-risk task back to the worker")
+    send_back.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
+    send_back.add_argument("--notes", required=True, help="what the worker should change")
+
     clean = command("cleanup", cmd_cleanup, "remove a task's worktree and branch")
     clean.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
 
-    run = command("run", cmd_run, "one pass: check the inbox, then preflight queued tasks")
-    run.add_argument("--once", action="store_true", help="check once and exit")
+    run = command("run", cmd_run, "run tasks: intake, preflight, workers, checks (Ctrl-C stops)")
+    run.add_argument(
+        "--once", action="store_true", help="stop when nothing more can happen without new input"
+    )
     return parser
 
 
@@ -390,6 +432,9 @@ def main(argv: list[str] | None = None) -> int:
     except TaskNotFound as exc:
         print(f"error: no task {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("Stopped.", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

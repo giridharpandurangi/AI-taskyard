@@ -224,19 +224,16 @@ def test_run_once_command(run, home):
     drop(home, "scan.pdf", b"%PDF")
     code, out, _ = run("run", "--once")
     assert code == 0
-    assert "Folder inbox: 2 new tasks" in out
-    assert "T-0001  queued" in out
-    assert "T-0002  awaiting_approval" in out
+    assert "T-0001  new from the inbox: Fix the header (queued)" in out
+    assert "T-0002  new from the inbox: scan (awaiting_approval" in out
     assert "can't be read" in out
-    assert "Preflight: 1 task checked" in out  # T-0001 left the queue; T-0002 waits for you
+    # The test config's repo doesn't exist, so T-0001 stops at preflight; T-0002 waits for you.
+    assert "T-0001  preflight: needs_you" in out
+    assert "Waiting for you:" in out
+    assert "ai-taskyard approve T-0002 or reject T-0002" in out
     code, out, _ = run("run", "--once")
-    assert "nothing new" in out
-
-
-def test_run_without_once_explains(run):
-    code, _, err = run("run")
-    assert code == 1
-    assert "run --once" in err
+    assert "new from the inbox" not in out
+    assert "Nothing more to do for now. Tasks: 1 awaiting_approval, 1 needs_you." in out
 
 
 @pytest.mark.parametrize("encoding", ["cp1252", "latin-1"])
