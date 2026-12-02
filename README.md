@@ -6,14 +6,15 @@ worker agents do them in isolated git worktrees, and an independent verifier che
 the result before anything counts as done. What was learned is saved for next time,
 and a daily log records what happened.
 
-> **Status:** early development. Milestones M1 to M5 are built: you can add tasks from the
+> **Status:** early development. Milestones M1 to M6 are built: you can add tasks from the
 > command line or an inbox folder, set up AI tools as runners, and have `ai-taskyard run` take
-> each task through preflight, an AI worker in its own git worktree, an evidence check, an
-> independent AI verifier, your project's own tests and a close check, ending with a branch
-> for you to review and merge. Crashes, rate limits, sign-in problems, stalled runs and
-> restarts are handled by fixed rules. Until M6 (the orchestrator) the plan is made from the
-> task itself, and most failed checks wait for you. Tested on Windows (Python 3.14 and 3.12)
-> and Linux (Ubuntu 24.04 in WSL, Python 3.12).
+> each task through preflight, a plan from a lead "orchestrator" AI, an AI worker in its own
+> git worktree, an evidence check, an independent AI verifier, your project's own tests and a
+> close check, ending with a branch for you to review and merge. The orchestrator also sets
+> each task's risk level, answers the worker's questions, decides what to do after a failed
+> check, checks in on long runs, and splits big tasks into child tasks. Crashes, rate limits,
+> sign-in problems and restarts are handled by fixed rules. Tested on Windows (Python 3.14 and
+> 3.12) and Linux (Ubuntu 24.04 in WSL, Python 3.12).
 > The design is in [SPEC.md](SPEC.md); the build order is in its section 11.
 
 ## Try it
@@ -81,7 +82,9 @@ if the worker and verifier use the same model.
 `ai-taskyard run` keeps going until you press Ctrl-C; `run --once` stops when there's nothing
 more to do without you. For each ready task it:
 
-1. writes a plan from the task (its goal, your "done when" items, general steps);
+1. asks the **orchestrator** AI for a plan: the goal, your "done when" items word for word
+   (plus any it adds), the steps, and a risk level. AI Taskyard checks the plan has all of
+   that; one that doesn't goes back to the orchestrator once to be fixed;
 2. starts the **worker** AI in a fresh git worktree on branch `ai-taskyard/T-0001`. It commits
    there and writes a progress note and a report;
 3. runs the **evidence check**: a report, at least one commit, nothing in `forbidden_paths`,
@@ -96,7 +99,8 @@ A finished task leaves its branch for you to review and merge; AI Taskyard never
 merges. Several tasks run side by side, up to `max_workers`. Every AI run's output is saved in
 the task's `runs/` folder, with anything that looks like a secret hidden.
 
-Write "done when" items in the task file, and the verifier checks each one:
+Write "done when" items in the task file, and the verifier checks each one (with none, the
+orchestrator writes them):
 
 ```markdown
 The upload step fails on brief network errors.
@@ -106,12 +110,38 @@ The upload step fails on brief network errors.
 - A new test covers the retry.
 ```
 
+### The orchestrator
+
+Everything that needs a judgement call waits in a **decision queue** and goes to the
+orchestrator in batches: one call handles up to `decision_batch` tasks (5) from one project.
+It works in a throwaway copy of the project's base branch, reads the code, and writes one
+decision per task. Each decision is kept in the task's `decisions.md`.
+
+- **Plans and risk.** You can set a task's risk with `--risk low|normal|high` or `risk:` in
+  its file. Otherwise the orchestrator sets it. It may raise your level but never lower it,
+  and a task from an untrusted source is never low. A high-risk plan must list its risks, and
+  the finished work waits for your sign-off.
+- **Questions.** A worker that's unsure writes its questions and stops (that run doesn't count
+  as an attempt). The orchestrator answers if it can and the worker starts again. If only you
+  can answer, or after 3 rounds, the task waits for you: answer with
+  `ai-taskyard answer T-0005 --text "..."` (or `--file answer.md`).
+- **Failed checks.** See below.
+- **Check-ins.** Every 30 minutes of a worker run, and when a run goes quiet, the orchestrator
+  looks at its progress and change so far and lets it continue, restarts it with guidance, or
+  stops it and hands the task to you.
+- **Child tasks.** A plan may split a big task into 2 to `max_child_tasks` (3) child tasks. They
+  are new tasks (T-0007, T-0008...) that run one after another, each starting from the work of
+  the one before and each checked on its own. When all are done, their work is brought onto
+  the parent task's branch, checked as a whole, and the parent is done. `cancel`, `stop` and
+  `retry` on the parent apply to its child tasks too.
+
 To move a task along yourself:
 
 ```sh
 ai-taskyard show T-0001       # its plan, report, verdicts, checks and history
 ai-taskyard stop T-0001       # stop it now; it waits for you, worktree kept
 ai-taskyard retry T-0001      # you fixed what it needed: back to the queue
+ai-taskyard answer T-0005 --text "Use the v2 API"   # answer its open question
 ai-taskyard approve T-0002    # a task waiting for your OK joins the queue
 ai-taskyard reject T-0002     # ...or doesn't
 ai-taskyard signoff T-0003    # high-risk work you've reviewed can close
@@ -135,15 +165,21 @@ Problems with the AI tool itself are handled the same way every time, without as
 
 A **watcher** keeps an eye on every AI run. In its first 2 minutes (`worker_startup_seconds`)
 a run must print something or change a file; one stuck at a prompt, or doing nothing, pauses
-its runner. After that, a run with no output and no file change for 10 minutes is stalled: it
-is stopped and the task waits for you. Set `startup_block_patterns` on a runner to the prompts
+its runner. After that, a worker with no output and no file change for 10 minutes is stalled:
+the orchestrator decides whether it carries on, restarts or stops (a stalled verifier is
+stopped and the task waits for you). Set `startup_block_patterns` on a runner to the prompts
 its tool shows, such as `["sign in", "trust this folder"]`.
 
 When a check fails the work, what failed is saved in the task's `notes.md` for the worker's
 next run. A first failed evidence check, or a first fail from the verifier, goes straight back
-to the worker. Anything else waits for you for now (from M6 the orchestrator decides). A task
-gets at most `max_worker_attempts` worker runs (3 by default); rate limits and sign-in problems
-don't count, since the tool never got to work.
+to the worker. Anything else goes to the orchestrator, which chooses: retry with guidance,
+re-plan, switch to another AI tool (`worker_fallback` in `[roles]`), or hand the task to you
+with a summary and a suggested next step. A task gets at most `max_worker_attempts` worker runs
+(3 by default), whatever the orchestrator says; rate limits, sign-in problems and runs that
+stopped to ask a question don't count.
+
+If the orchestrator's own run fails, it's tried once more, then its tasks wait for you. So do
+tasks whose decision is unusable twice, or that wait over `decision_wait_minutes` (60) for one.
 
 If AI Taskyard itself stops while a worker is running (Ctrl-C, a crash, a reboot), the next
 `run` records the run as interrupted and puts the task back in the queue, which counts as an
