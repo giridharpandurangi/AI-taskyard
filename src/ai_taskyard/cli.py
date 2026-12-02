@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from ai_taskyard import __version__
 from ai_taskyard.config import (
+    Config,
     ConfigError,
     load_config,
     resolve_workspace,
@@ -17,8 +19,8 @@ from ai_taskyard.config import (
 from ai_taskyard.doctor import FAIL, OK, WARN, count, run_doctor
 from ai_taskyard.intake.cli_input import AddError, add_from_cli
 from ai_taskyard.loop import IntakeReport, RunReport, run_once
-from ai_taskyard.models import RISK_LEVELS, STATES
-from ai_taskyard.store import InvalidMove, Store, TaskNotFound, WorkspaceError
+from ai_taskyard.models import FINAL_STATES, RISK_LEVELS, STATES
+from ai_taskyard.store import InvalidMove, Store, TaskNotFound, TaskRow, WorkspaceError
 
 DESCRIPTION = "Run AI coding agents on tasks, and check every result before it counts as done."
 
@@ -87,6 +89,7 @@ def cmd_add(args: argparse.Namespace) -> int:
         print(f"  project: {task.project}  risk: {task.risk or 'not set yet'}  state: {row.state}")
         if row.state == "awaiting_approval":
             print(f"  waiting for your OK: {store.events(task.id)[-1].message}")
+            print(f"  decide with: ai-taskyard approve {task.id}  (or reject {task.id})")
     return 0
 
 
@@ -136,12 +139,88 @@ def _print_preflight(report: RunReport) -> None:
         print(f"  {result.task_id}  {result.next_state:<17}  {result.reason}")
     if any(result.next_state != "planning" for result in report.preflight):
         print("  Details are in each task's preflight.md (ai-taskyard show T-xxxx).")
+        print("  Once you've fixed a problem: ai-taskyard retry T-xxxx")
     if report.still_queued:
         print(f"  {_plural(report.still_queued, 'task')} still queued.")
 
 
 def _plural(count: int, noun: str) -> str:
     return f"{count} {noun}{'s' if count != 1 else ''}"
+
+
+@dataclass(frozen=True)
+class TaskControl:
+    """A command that moves a task from one state to another on your say-so (SPEC.md 6.13)."""
+
+    from_states: tuple[str, ...]
+    to_state: str
+    message: str  # recorded in the task's history
+    works_on: str  # for the error when the task is in another state
+    done: str  # printed afterwards; {id} is the task
+
+
+UNFINISHED = tuple(state for state in STATES if state not in FINAL_STATES)
+
+TASK_CONTROLS = {
+    "approve": TaskControl(
+        ("awaiting_approval",),
+        "queued",
+        "approved by you",
+        "a task waiting for your approval",
+        "Approved {id}. It's queued; `ai-taskyard run` picks it up.",
+    ),
+    "reject": TaskControl(
+        ("awaiting_approval",),
+        "cancelled",
+        "rejected by you",
+        "a task waiting for your approval",
+        "Rejected {id}. It's cancelled and kept for the record.",
+    ),
+    "retry": TaskControl(
+        ("needs_you", "failed"),
+        "queued",
+        "sent back to the queue by you",
+        "a task that needs you or has failed",
+        "{id} is back in the queue; `ai-taskyard run` picks it up.",
+    ),
+    "cancel": TaskControl(
+        UNFINISHED,
+        "cancelled",
+        "cancelled by you",
+        "a task that isn't finished",
+        "Cancelled {id}. It's kept for the record.",
+    ),
+}
+
+
+def cmd_task_control(args: argparse.Namespace) -> int:
+    control = TASK_CONTROLS[args.command]
+    workspace = resolve_workspace(args.workspace)
+    with Store.open(workspace) as store:
+        row = store.get_task(args.task_id)
+        if row.state not in control.from_states:
+            raise CommandError(
+                f"{row.id} is {row.state}; `{args.command}` only works on {control.works_on}"
+            )
+        if control.to_state == "queued":
+            _check_can_run(row, load_config(workspace))
+        store.set_state(row.id, control.to_state, control.message)
+    print(control.done.format(id=row.id))
+    return 0
+
+
+def _check_can_run(row: TaskRow, config: Config) -> None:
+    """Don't queue a task that can't run, when you could fix that first."""
+    if not row.project:
+        raise CommandError(
+            f"{row.id} has no project, so it can't run. Reject or cancel it, then add it again "
+            "with --project NAME."
+        )
+    if row.project not in config.projects:
+        raise CommandError(
+            f"{row.id}'s project {row.project!r} isn't in config.toml. "
+            "Add it there, then try again."
+        )
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -246,7 +325,16 @@ def build_parser() -> argparse.ArgumentParser:
     show = command("show", cmd_show, "show a task, its files and its history")
     show.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
 
-    run = command("run", cmd_run, "check the inbox and turn new files into tasks")
+    for name, help_text in (
+        ("approve", "approve a task waiting for your OK; it joins the queue"),
+        ("reject", "reject a task waiting for your OK; it's cancelled"),
+        ("retry", "put a task that needs you, or has failed, back in the queue"),
+        ("cancel", "cancel a task that isn't finished"),
+    ):
+        control = command(name, cmd_task_control, help_text)
+        control.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
+
+    run = command("run", cmd_run, "one pass: check the inbox, then preflight queued tasks")
     run.add_argument("--once", action="store_true", help="check once and exit")
     return parser
 

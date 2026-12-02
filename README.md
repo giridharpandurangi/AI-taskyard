@@ -59,6 +59,15 @@ example `npm ci && npm test`. The results go to the task's `preflight.md` (shown
 `ai-taskyard show`). A ready task moves to `planning`; one with a problem moves to
 `needs_you`, with what to fix.
 
+To move a task along yourself:
+
+```sh
+ai-taskyard retry T-0001      # you fixed what it needed: back to the queue
+ai-taskyard approve T-0002    # a task waiting for your OK joins the queue
+ai-taskyard reject T-0002     # ...or doesn't
+ai-taskyard cancel T-0003     # stop a task that isn't finished
+```
+
 Set up your AI tools under `[runners.NAME]` in the same file (replace the `<placeholders>`
 with a real command-line tool and model), then check everything:
 
