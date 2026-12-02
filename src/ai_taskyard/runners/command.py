@@ -29,7 +29,13 @@ from datetime import datetime
 from pathlib import Path
 
 from ai_taskyard.procs import kill_tree, new_process_group, start_reader
-from ai_taskyard.runners.base import CheckResult, FailureKind, RunRequest, RunResult
+from ai_taskyard.runners.base import (
+    CheckResult,
+    FailureKind,
+    RunRequest,
+    RunResult,
+    find_pattern,
+)
 
 PROMPT_MODES = ("stdin", "arg", "file")
 VERSION_TIMEOUT_S = 30
@@ -41,8 +47,12 @@ DEFAULT_RATE_LIMIT_PATTERNS = (r"rate.?limit", r"too many requests", r"\b429\b",
 DEFAULT_AUTH_ERROR_PATTERNS = (
     r"not (logged|signed) in",
     r"(log|sign) ?in (has )?expired",
+    r"(please|you need to|you must|must) (log|sign) ?in",
+    r"login required",
+    r"auth(entication)? method",  # e.g. "Please set an Auth method"
     r"unauthori[sz]ed",
     r"invalid api key",
+    r"api[ _-]?key (is )?(missing|not set|required)",
     r"\b401\b",
 )
 
@@ -109,6 +119,9 @@ class CommandRunner:
         if done.returncode != 0:
             return CheckResult(False, f"version command failed (exit {done.returncode}) {first}")
         return CheckResult(True, first[:120] or "responds")
+
+    def startup_block(self, output: str) -> str | None:
+        return find_pattern(self.spec.startup_block_patterns, output)
 
     def start(self, request: RunRequest) -> CommandHandle:
         placeholders = self.spec.placeholders()
@@ -272,12 +285,12 @@ def classify_exit(spec: CommandSpec, exit_code: int | None, output: str) -> str 
     """None for success; otherwise why the tool failed, judged from its output."""
     if exit_code == 0:
         return None
-    for kind, patterns in (
-        (FailureKind.AUTH, spec.auth_error_patterns),
+    for kind, patterns in (  # the runner's own startup prompts first: they're the most specific
         (FailureKind.STARTUP, spec.startup_block_patterns),
+        (FailureKind.AUTH, spec.auth_error_patterns),
         (FailureKind.RATE_LIMIT, spec.rate_limit_patterns),
     ):
-        if any(re.search(p, output, re.IGNORECASE) for p in patterns):
+        if find_pattern(patterns, output):
             return kind
     return FailureKind.CRASH
 

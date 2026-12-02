@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -22,6 +23,8 @@ class FailureKind:
     AUTH = "auth"  # login missing or expired
     MISSING = "missing"  # the tool isn't installed
     STOPPED = "stopped"  # AI Taskyard stopped it on purpose
+    STALLED = "stalled"  # no output and no file change for too long; the watcher stopped it
+    INTERRUPTED = "interrupted"  # AI Taskyard itself stopped (crash, reboot) during the run
 
 
 @dataclass
@@ -79,6 +82,20 @@ class Runner(Protocol):
     def check(self) -> CheckResult: ...
 
     def start(self, request: RunRequest) -> RunHandle: ...
+
+    def startup_block(self, output: str) -> str | None:
+        """The sign-in, trust or permission prompt in `output`, if it shows one. Used by the
+        watcher's startup check while a run has gone quiet in its first minutes."""
+        ...
+
+
+def find_pattern(patterns: list[str], text: str) -> str | None:
+    """The text matched by the first of `patterns` (regular expressions, any case) found."""
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return match.group(0)
+    return None
 
 
 def run_and_wait(runner: Runner, request: RunRequest) -> RunResult:

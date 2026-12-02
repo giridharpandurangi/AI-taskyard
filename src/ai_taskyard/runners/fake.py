@@ -16,7 +16,13 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from ai_taskyard.runners.base import CheckResult, FailureKind, RunRequest, RunResult
+from ai_taskyard.runners.base import (
+    CheckResult,
+    FailureKind,
+    RunRequest,
+    RunResult,
+    find_pattern,
+)
 
 
 @dataclass
@@ -27,6 +33,7 @@ class FakeReply:
     duration_s: float = 0.0  # how long the run takes
     hang: bool = False  # never finishes on its own: runs until stopped or timed out
     silent: bool = False  # prints nothing while running (looks stalled)
+    quiet_after_s: float | None = None  # stops showing activity after this long (stalls)
     files: dict[str, str] = field(default_factory=dict)  # written into the workdir at start
     cost: float | None = None
     # Called with the request at start, after `files` are written: for tests that need the
@@ -58,10 +65,12 @@ class FakeRunner:
         default: FakeReply | str | None = None,
         check_result: CheckResult | None = None,
         identity: str | None = None,
+        startup_patterns: Iterable[str] = (),
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ):
         self.name = name
+        self.startup_patterns = list(startup_patterns)
         self.replies: deque[FakeReply] = deque(_reply(r) for r in replies)
         self.default = _reply(default) if default is not None else None
         self.check_result = check_result or CheckResult(ok=True, message="fake runner")
@@ -77,6 +86,9 @@ class FakeRunner:
     def check(self) -> CheckResult:
         self.checks += 1
         return self.check_result
+
+    def startup_block(self, output: str) -> str | None:
+        return find_pattern(self.startup_patterns, output)
 
     def start(self, request: RunRequest) -> FakeHandle:
         self.requests.append(request)
@@ -134,6 +146,8 @@ class FakeHandle:
     def last_activity(self) -> datetime:
         self._update()
         active_for = 0.0 if self.reply.silent else self._elapsed()
+        if self.reply.quiet_after_s is not None:
+            active_for = min(active_for, self.reply.quiet_after_s)
         return self._wall_start + timedelta(seconds=active_for)
 
     def output_so_far(self) -> str:
