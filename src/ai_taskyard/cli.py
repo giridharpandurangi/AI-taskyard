@@ -16,7 +16,7 @@ from ai_taskyard.config import (
 )
 from ai_taskyard.doctor import FAIL, OK, WARN, count, run_doctor
 from ai_taskyard.intake.cli_input import AddError, add_from_cli
-from ai_taskyard.loop import run_once
+from ai_taskyard.loop import IntakeReport, RunReport, run_once
 from ai_taskyard.models import RISK_LEVELS, STATES
 from ai_taskyard.store import InvalidMove, Store, TaskNotFound, WorkspaceError
 
@@ -100,20 +100,48 @@ def cmd_run(args: argparse.Namespace) -> int:
     with Store.open(workspace) as store:
         config = load_config(workspace)
         report = run_once(store, config)
-        if not report.folder_enabled:
-            print("Folder inbox is switched off in config.toml ([intake.folder] enabled).")
-            return 0
-        if not report.tasks:
-            print(f"Folder inbox: nothing new in {store.inbox_dir}")
-            return 0
-        count = len(report.tasks)
-        print(f"Folder inbox: {count} new task{'s' if count != 1 else ''}")
-        for task in report.tasks:
-            row = store.get_task(task.id)
-            print(f"  {task.id}  {row.state:<17}  {task.title}")
-            if row.state == "awaiting_approval":
-                print(f"           {store.events(task.id)[-1].message}")
+        _print_intake(store, report.intake)
+        _print_preflight(report)
     return 0
+
+
+def _print_intake(store: Store, intake: IntakeReport) -> None:
+    if not intake.folder_enabled:
+        print("Folder inbox is switched off in config.toml ([intake.folder] enabled).")
+        return
+    if not intake.tasks:
+        print(f"Folder inbox: nothing new in {store.inbox_dir}")
+        return
+    print(f"Folder inbox: {_plural(len(intake.tasks), 'new task')}")
+    for task in intake.tasks:
+        print(f"  {task.id}  {intake.states[task.id]:<17}  {task.title}")
+        if task.id in intake.waiting_because:
+            print(f"           {intake.waiting_because[task.id]}")
+
+
+def _print_preflight(report: RunReport) -> None:
+    print()
+    for task_id in report.interrupted:
+        print(f"{task_id}: its last preflight was interrupted, so it went back to the queue.")
+    if not report.preflight:
+        if report.still_queued and not report.free_slots:
+            print(
+                f"Preflight: no free worker slots, {_plural(report.still_queued, 'task')} queued."
+            )
+        else:
+            print("Preflight: no queued tasks.")
+        return
+    print(f"Preflight: {_plural(len(report.preflight), 'task')} checked")
+    for result in report.preflight:
+        print(f"  {result.task_id}  {result.next_state:<17}  {result.reason}")
+    if any(result.next_state != "planning" for result in report.preflight):
+        print("  Details are in each task's preflight.md (ai-taskyard show T-xxxx).")
+    if report.still_queued:
+        print(f"  {_plural(report.still_queued, 'task')} still queued.")
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'s' if count != 1 else ''}"
 
 
 def cmd_list(args: argparse.Namespace) -> int:

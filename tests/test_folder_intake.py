@@ -6,7 +6,7 @@ import pytest
 from ai_taskyard.config import load_config
 from ai_taskyard.intake.base import accept
 from ai_taskyard.intake.folder import FolderAdapter
-from ai_taskyard.loop import run_once
+from ai_taskyard.loop import run_intake
 from ai_taskyard.models import Task
 from ai_taskyard.store import Store
 
@@ -34,7 +34,7 @@ def state(home, task_id: str) -> str:
 
 def intake(home, **kwargs):
     with Store.open(home) as store:
-        return run_once(store, load_config(home), settle_seconds=0, **kwargs)
+        return run_intake(store, load_config(home), settle_seconds=0, **kwargs)
 
 
 def test_text_file_becomes_queued_task(home):
@@ -159,7 +159,7 @@ def test_skips_hidden_temp_and_folders(home):
 def test_waits_for_files_still_being_written(home):
     drop(home, "fresh.txt", age=0)
     with Store.open(home) as store:
-        report = run_once(store, load_config(home), settle_seconds=5)
+        report = run_intake(store, load_config(home), settle_seconds=5)
     assert report.tasks == []
     assert (home / "inbox" / "fresh.txt").exists()
 
@@ -228,6 +228,7 @@ def test_run_once_command(run, home):
     assert "T-0001  queued" in out
     assert "T-0002  awaiting_approval" in out
     assert "can't be read" in out
+    assert "Preflight: 1 task checked" in out  # T-0001 left the queue; T-0002 waits for you
     code, out, _ = run("run", "--once")
     assert "nothing new" in out
 
