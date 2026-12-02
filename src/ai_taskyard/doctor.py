@@ -115,11 +115,13 @@ def _check_runners(setup: RunnerSetup, paused: Mapping[str, PausedRunner]) -> Se
     for name, runner in setup.runners.items():
         result = runner.check()
         note = "" if name in used else " (not used by any role)"
-        if name in paused:
+        if name in paused:  # answering a version check doesn't show it's signed in again
             section.fail(
                 f"{name}: paused since {paused[name].since[:16].replace('T', ' ')}: "
                 f"{paused[name].reason}. Fix it, then `ai-taskyard retry` a task that uses it"
+                f"{note}"
             )
+            continue
         if result.ok:
             section.ok(f"{name}: {result.message}{note}")
         else:
