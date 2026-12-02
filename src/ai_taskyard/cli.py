@@ -14,6 +14,7 @@ from ai_taskyard.config import (
     resolve_workspace,
     write_example_config,
 )
+from ai_taskyard.doctor import FAIL, OK, WARN, count, run_doctor
 from ai_taskyard.intake.cli_input import AddError, add_from_cli
 from ai_taskyard.loop import run_once
 from ai_taskyard.models import RISK_LEVELS, STATES
@@ -43,6 +44,30 @@ def cmd_init(args: argparse.Namespace) -> int:
     print("Next: list your projects in config.toml, then add a task:")
     print('  ai-taskyard add "Fix the login page" --project NAME')
     return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    workspace = resolve_workspace(args.workspace)
+    print(f"Checking AI Taskyard in {workspace}")
+    sections = run_doctor(workspace)
+    marks = {OK: "ok  ", WARN: "WARN", FAIL: "FAIL"}
+    for section in sections:
+        print()
+        print(section.title)
+        for finding in section.findings:
+            print(f"  {marks[finding.level]}  {finding.message}")
+    problems, warnings = count(sections, FAIL), count(sections, WARN)
+    print()
+    if not problems and not warnings:
+        print("All good.")
+    else:
+        parts = []
+        if problems:
+            parts.append(f"{problems} problem{'s' if problems != 1 else ''}")
+        if warnings:
+            parts.append(f"{warnings} warning{'s' if warnings != 1 else ''}")
+        print(f"{', '.join(parts)}.")
+    return 1 if problems else 0
 
 
 def cmd_add(args: argparse.Namespace) -> int:
@@ -179,6 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
         return sub
 
     command("init", cmd_init, "create the workspace and an example config")
+    command("doctor", cmd_doctor, "check config, git, projects, runners and intake sources")
 
     add = command("add", cmd_add, "add a task")
     add.add_argument("title", help="what the task is, in a few words")

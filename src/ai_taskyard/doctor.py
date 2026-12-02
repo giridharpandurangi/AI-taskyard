@@ -1,0 +1,210 @@
+"""`ai-taskyard doctor`: check config, git, projects, runners and intake sources (SPEC.md 6.13).
+
+Plain code, no AI. Each check reports ok, a warning, or a problem.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ai_taskyard.config import Config, ConfigError, load_config
+from ai_taskyard.runners import RunnerSetup, load_runner_setup
+from ai_taskyard.store import WORKSPACE_DIRS, Store, WorkspaceError
+
+OK, WARN, FAIL = "ok", "warn", "fail"
+
+
+@dataclass
+class Finding:
+    level: str
+    message: str
+
+
+@dataclass
+class Section:
+    title: str
+    findings: list[Finding] = field(default_factory=list)
+
+    def ok(self, message: str) -> None:
+        self.findings.append(Finding(OK, message))
+
+    def warn(self, message: str) -> None:
+        self.findings.append(Finding(WARN, message))
+
+    def fail(self, message: str) -> None:
+        self.findings.append(Finding(FAIL, message))
+
+
+def run_doctor(workspace: Path) -> list[Section]:
+    sections: list[Section] = []
+
+    ws = Section("Workspace")
+    sections.append(ws)
+    try:
+        Store.open(workspace).close()
+    except WorkspaceError as exc:
+        ws.fail(str(exc))
+        return sections
+    missing = [name for name in WORKSPACE_DIRS if not (workspace / name).is_dir()]
+    if missing:
+        ws.fail(f"missing folders: {', '.join(missing)} (run `ai-taskyard init` to add them)")
+    else:
+        ws.ok("state.db and folders are in place")
+
+    cfg = Section("Config")
+    sections.append(cfg)
+    try:
+        config = load_config(workspace)
+    except ConfigError as exc:
+        cfg.fail(str(exc))
+        return sections
+    cfg.ok("config.toml read")
+
+    sections.append(_check_git())
+    sections.append(_check_projects(config))
+    setup = load_runner_setup(config.raw)
+    sections.append(_check_runners(setup))
+    sections.append(_check_roles(setup))
+    sections.append(_check_intake(workspace, config))
+    return sections
+
+
+def _check_git() -> Section:
+    section = Section("Git")
+    version = _git(["--version"])
+    if version is None:
+        section.fail("git is not installed or not on PATH")
+    else:
+        section.ok(version.strip())
+    return section
+
+
+def _check_projects(config: Config) -> Section:
+    section = Section("Projects")
+    if not config.projects:
+        section.warn("no projects in config.toml: add one under [projects.NAME]")
+    for project in config.projects.values():
+        label = f"{project.name}:"
+        if not project.path.is_dir():
+            section.fail(f"{label} folder {project.path} doesn't exist")
+            continue
+        if _git(["-C", str(project.path), "rev-parse", "--is-inside-work-tree"]) is None:
+            section.fail(f"{label} {project.path} is not a git repository")
+            continue
+        branch = project.base_branch
+        ref = f"refs/heads/{branch}"
+        if _git(["-C", str(project.path), "rev-parse", "--verify", "--quiet", ref]) is None:
+            section.fail(f"{label} base branch {branch!r} not found in {project.path}")
+            continue
+        section.ok(f"{label} git repository at {project.path}, base branch {branch!r}")
+    return section
+
+
+def _check_runners(setup: RunnerSetup) -> Section:
+    section = Section("Runners")
+    for problem in setup.problems:
+        if not problem.startswith("[roles]"):
+            section.fail(problem)
+    if not setup.runners and not section.findings:
+        section.fail("no runners in config.toml: add one under [runners.NAME]")
+    used = set(setup.roles.values())
+    for name, runner in setup.runners.items():
+        result = runner.check()
+        note = "" if name in used else " (not used by any role)"
+        if result.ok:
+            section.ok(f"{name}: {result.message}{note}")
+        else:
+            section.fail(f"{name}: {result.message}{note}")
+    return section
+
+
+def _check_roles(setup: RunnerSetup) -> Section:
+    section = Section("Roles")
+    for problem in setup.problems:
+        if problem.startswith("[roles]"):
+            section.fail(problem)
+    for role, name in setup.roles.items():
+        if name in setup.runners:
+            section.ok(f"{role} -> {name}")
+
+    worker, verifier = setup.roles.get("worker"), setup.roles.get("verifier")
+    if worker in setup.runners and verifier in setup.runners:
+        same = worker == verifier or (
+            setup.runners[worker].identity() == setup.runners[verifier].identity()
+        )
+        if same:
+            section.warn(
+                "worker and verifier use the same model. The verifier should be a different "
+                "model, ideally from another provider, so it checks the work independently."
+            )
+    fallback = setup.roles.get("worker_fallback")
+    if (
+        worker in setup.runners
+        and fallback in setup.runners
+        and setup.runners[worker].identity() == setup.runners[fallback].identity()
+    ):
+        section.warn("worker_fallback is the same model as worker, so switching won't help")
+    return section
+
+
+def _check_intake(workspace: Path, config: Config) -> Section:
+    section = Section("Intake")
+    trust = "trusted" if config.cli_trusted else "needs your approval"
+    section.ok(f"command line: on, {trust}")
+
+    if not config.folder.enabled:
+        section.ok("inbox folder: switched off")
+    else:
+        inbox = workspace / "inbox"
+        trust = "trusted" if config.folder.trusted else "needs your approval"
+        if _writable(inbox):
+            section.ok(f"inbox folder: {inbox}, {trust}")
+        else:
+            section.fail(f"inbox folder: can't write to {inbox}")
+
+    email = config.raw.get("intake", {}).get("email", {})
+    if isinstance(email, dict) and email.get("enabled") is True:
+        section.warn("email: switched on, but email intake comes in a later milestone (M9)")
+    else:
+        section.ok("email: switched off")
+    return section
+
+
+def _git(args: list[str]) -> str | None:
+    """Run git; return its output, or None if git is missing or the command failed."""
+    git = shutil.which("git")
+    if git is None:
+        return None
+    try:
+        done = subprocess.run(
+            [git, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _writable(folder: Path) -> bool:
+    if not folder.is_dir():
+        return False
+    try:
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except OSError:
+        return False
+
+
+def count(sections: list[Section], level: str) -> int:
+    return sum(1 for s in sections for f in s.findings if f.level == level)
