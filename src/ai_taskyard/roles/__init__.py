@@ -39,7 +39,8 @@ def read_task_file(store: Store, task_id: str, name: str) -> str:
 
 def quoted(text: str) -> str:
     """Other people's text for a prompt, unable to fake the end of its BEGIN/END block."""
-    return text.replace("----- END", "- - - END").replace("----- BEGIN", "- - - BEGIN").strip()
+    text = text.replace("----- END", "- - - END").replace("----- BEGIN", "- - - BEGIN")
+    return text.rstrip().lstrip("\r\n")  # keep the first line's indent (a diff stat has one)
 
 
 def finish_run(store: Store, run: ActiveRun) -> tuple[RunResult, Path]:
