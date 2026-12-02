@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from ai_taskyard import __version__
+from ai_taskyard import __version__, knowledge
 from ai_taskyard.config import (
     Config,
     ConfigError,
@@ -19,6 +19,18 @@ from ai_taskyard.config import (
 )
 from ai_taskyard.doctor import FAIL, OK, WARN, count, run_doctor
 from ai_taskyard.intake.cli_input import AddError, add_from_cli
+from ai_taskyard.knowledge import (
+    DRAFT,
+    FACT_STATUSES,
+    FACTS_FILE,
+    RETIRED,
+    SCOPE_ALL,
+    FactError,
+    FactNotFound,
+    all_facts,
+    hidden_because,
+)
+from ai_taskyard.learning import LEARNING_STEPS
 from ai_taskyard.loop import Engine, Step
 from ai_taskyard.models import FINAL_STATES, RISK_LEVELS, STATES
 from ai_taskyard.preflight import TASK_ROLES
@@ -156,6 +168,22 @@ def _print_summary(store: Store) -> None:
                 move = f'show {row.id}, then answer {row.id} --text "..."'
             print(f"  {row.id}  {row.state:<17}  ai-taskyard {move}")
     _print_paused(store)
+    _print_learning(store)
+
+
+def _print_learning(store: Store) -> None:
+    left = {item.task_id for item in store.learning(LEARNING_STEPS)}
+    if left:
+        print(
+            f"The librarian still has {_plural(len(left), 'task')} to learn from "
+            f"({', '.join(sorted(left))}); `ai-taskyard run` goes on with it."
+        )
+    drafts = [fact for fact in all_facts(store)[0] if fact.status == DRAFT]
+    if drafts:
+        print(
+            f"Facts to review: {_plural(len(drafts), 'draft')}. See `ai-taskyard facts list "
+            "--status draft`, then `facts confirm` or `facts retire` each."
+        )
 
 
 def _print_paused(store: Store) -> None:
@@ -412,6 +440,7 @@ TASK_DETAIL_FILES = (
     "report.md",
     "notes.md",
     "decisions.md",
+    FACTS_FILE,  # the knowledge-base facts its prompts were given
 )
 
 
@@ -423,6 +452,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         work = store.get_work(row.id)
         checks = store.checks_for(row.id)
         children = store.children(row.id)
+        learned = _learned(store, row.id)
 
     print(f"{row.id}  {row.title}")
     print(f"State:    {row.state} (since {_when(row.updated)})")
@@ -440,6 +470,8 @@ def cmd_show(args: argparse.Namespace) -> int:
         print(f"Parent:   {row.parent_id} (this is one of its child tasks)")
     if children:
         print(f"Children: {', '.join(f'{c.id} ({c.state})' for c in children)}")
+    for line in learned:
+        print(line)
 
     for name in ("task.md", *TASK_DETAIL_FILES):
         path = folder / name
@@ -478,6 +510,103 @@ def cmd_show(args: argparse.Namespace) -> int:
 def _when(stamp: str) -> str:
     """2026-12-01T10:15:00+05:30 -> 2026-12-01 10:15:00"""
     return stamp[:19].replace("T", " ")
+
+
+def _learned(store: Store, task_id: str) -> list[str]:
+    """Lines about what the librarian learned from a task, for `show`."""
+    lines = []
+    facts = [fact for fact in all_facts(store)[0] if fact.source_task == task_id]
+    if facts:
+        listed = ", ".join(f"{fact.id} ({fact.status})" for fact in facts)
+        lines.append(f"Facts:    {listed}")
+    pending = store.learning(LEARNING_STEPS, task_id=task_id)
+    if pending:
+        step = pending[-1].step
+        waits = "the verifier to check its facts" if step == "confirm" else "the librarian"
+        lines.append(f"Learning: waiting for {waits}")
+    return lines
+
+
+# --- the knowledge base (SPEC.md 6.9) -------------------------------------------------------
+
+
+def cmd_facts(args: argparse.Namespace) -> int:
+    with Store.open(resolve_workspace(args.workspace)) as store:
+        try:
+            if args.facts_command == "list":
+                return _facts_list(store, args.status, args.project)
+            if args.facts_command == "show":
+                return _facts_show(store, args.fact_id)
+            if args.facts_command == "confirm":
+                fact = knowledge.confirm(store, args.fact_id)
+                print(f"Confirmed {fact.id}. Lookups for {_scope_text(fact)} use it from now on.")
+                return 0
+            fact = knowledge.retire(store, args.fact_id)
+            print(f"Retired {fact.id}. It's kept for the record, and never used again.")
+            return 0
+        except FactNotFound as exc:
+            raise CommandError(f"no fact {exc}") from exc
+        except FactError as exc:
+            raise CommandError(str(exc)) from exc
+
+
+def _facts_list(store: Store, status: str | None, project: str | None) -> int:
+    facts, problems = all_facts(store)
+    if status:
+        facts = [fact for fact in facts if fact.status == status]
+    else:
+        facts = [fact for fact in facts if fact.status != RETIRED]
+    if project:
+        facts = [fact for fact in facts if fact.scope in (project, SCOPE_ALL)]
+    if not facts:
+        print("No facts yet." if not status and not project else "No facts match.")
+    else:
+        hidden = False
+        table = [("ID", "STATUS", "SCOPE", "FROM", "TAGS", "FACT")]
+        for fact in facts:
+            mark = ""
+            if fact.status == DRAFT and hidden_because(store, fact):
+                mark, hidden = "*", True
+            tags = ",".join(fact.tags) or "-"
+            table.append(
+                (fact.id, fact.status + mark, fact.scope, fact.source_task, tags, fact.summary)
+            )
+        widths = [max(len(line[i]) for line in table) for i in range(5)]
+        for line in table:
+            cells = [cell.ljust(width) for cell, width in zip(line[:5], widths, strict=True)]
+            print(printable("  ".join([*cells, line[5]])))
+        if hidden:
+            print()
+            print("* From a task with an untrusted source: lookups skip it until you confirm it.")
+    for problem in problems:
+        print(f"Can't read {problem}", file=sys.stderr)
+    return 0
+
+
+def _facts_show(store: Store, fact_id: str) -> int:
+    fact = knowledge.read_fact(store, fact_id)
+    trust = knowledge.source_trust(store, fact)
+    print(f"{fact.id}  {fact.status}")
+    print(f"Scope:     {_scope_text(fact)}")
+    print(f"Tags:      {', '.join(fact.tags) or '-'}")
+    print(f"From:      {fact.source_task} ({trust or 'task not found'})")
+    updated = f"    Updated: {fact.updated}" if fact.updated else ""
+    print(f"Created:   {fact.created}{updated}")
+    by = {"verifier": "by the verifier", "owner": "by you"}.get(fact.confirmed_by, "")
+    print(f"Confirmed: {by or 'not yet'}")
+    hidden = hidden_because(store, fact)
+    print(f"Used:      {'no: ' + hidden if hidden else 'yes, by lookups for ' + _scope_text(fact)}")
+    print(f"File:      {knowledge.fact_path(store, fact.id)}")
+    print()
+    print(printable(fact.text))
+    if fact.evidence:
+        print()
+        print(printable(f"Evidence: {fact.evidence}"))
+    return 0
+
+
+def _scope_text(fact: knowledge.Fact) -> str:
+    return "every project" if fact.scope == SCOPE_ALL else f"project {fact.scope}"
 
 
 # --- parser -------------------------------------------------------------------------------
@@ -543,6 +672,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     clean = command("cleanup", cmd_cleanup, "remove a task's worktree and branch")
     clean.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
+
+    facts = command("facts", cmd_facts, "the knowledge base: list, show, confirm or retire facts")
+    facts_commands = facts.add_subparsers(dest="facts_command", metavar="ACTION", required=True)
+
+    def fact_command(name: str, help_text: str):
+        return facts_commands.add_parser(
+            name, help=help_text, description=help_text, parents=[common]
+        )
+
+    facts_list = fact_command("list", "list facts (retired ones only with --status retired)")
+    facts_list.add_argument("--status", choices=FACT_STATUSES, help="only facts with this status")
+    facts_list.add_argument("--project", help="only facts a task in this project can use")
+    for name, help_text in (
+        ("show", "show a fact, where it came from and whether lookups use it"),
+        ("confirm", "confirm a fact: lookups use it, marked as checked"),
+        ("retire", "retire a fact: kept for the record, never used again"),
+    ):
+        fact_command(name, help_text).add_argument(
+            "fact_id", metavar="FACT", help="fact ID, e.g. F-0007"
+        )
 
     run = command("run", cmd_run, "run tasks: intake, preflight, workers, checks (Ctrl-C stops)")
     run.add_argument(
