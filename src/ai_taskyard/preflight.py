@@ -217,7 +217,7 @@ def _check_env(project: Project, checks: list[Check]) -> None:
         return
     missing = [name for name in project.required_env if not os.environ.get(name)]
     if missing:
-        detail = f"not set: {', '.join(missing)}"
+        detail = f"not set: {', '.join(missing)}. Set them where `ai-taskyard run` runs"
         checks.append(Check("Environment variables", False, detail, NEEDS_YOU))
     else:  # names only: values are never written anywhere
         checks.append(

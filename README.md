@@ -6,9 +6,11 @@ worker agents do them in isolated git worktrees, and an independent verifier che
 the result before anything counts as done. What was learned is saved for next time,
 and a daily log records what happened.
 
-> **Status:** early development. Milestones M1 and M2 are built: you can add tasks from the
-> command line or an inbox folder, list and inspect them, set up AI tools as runners, and
-> check your setup with `doctor`. Tasks aren't worked on by AI yet; that starts in M4.
+> **Status:** early development. Milestones M1 to M3 are built: you can add tasks from the
+> command line or an inbox folder, list and inspect them, set up AI tools as runners, check
+> your setup with `doctor`, and have each task checked for readiness (preflight) with a
+> record of which tests already fail (the baseline). Tasks aren't worked on by AI yet; that
+> starts in M4.
 > The design is in [SPEC.md](SPEC.md); the build order is in its section 11.
 
 ## Try it
@@ -45,7 +47,15 @@ ai-taskyard list
 ```
 
 `example-app` is the sample project in `~/ai-taskyard-home/config.toml`. List your own
-git repositories there under `[projects.NAME]`. Nothing touches them yet.
+git repositories there under `[projects.NAME]`. AI Taskyard never changes your checkout: it
+reads the base branch and runs your tests in a throwaway copy.
+
+`run --once` also runs **preflight** on queued tasks, as many as there are free worker slots
+(`max_workers`, 2 by default). It checks the repository, environment variables, AI tools,
+daily limits and disk space, runs the project's `preflight_commands`, and runs its
+`test_command` once on the base branch to record which tests already fail. The results go to
+the task's `preflight.md` (shown by `ai-taskyard show`). A ready task moves to `planning`;
+one with a problem moves to `needs_you`, with what to fix.
 
 Set up your AI tools under `[runners.NAME]` in the same file (replace the `<placeholders>`
 with a real command-line tool and model), then check everything:
