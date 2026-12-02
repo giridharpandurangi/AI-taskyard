@@ -1,0 +1,166 @@
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from ai_taskyard.models import Task
+from ai_taskyard.store import (
+    WORKSPACE_DIRS,
+    InvalidMove,
+    Store,
+    TaskNotFound,
+    WorkspaceError,
+)
+
+
+@pytest.fixture
+def store(tmp_path):
+    with Store.create(tmp_path / "home") as s:
+        yield s
+
+
+def add(store: Store, title: str = "Fix the login page", **extra) -> Task:
+    source_id = store.new_source("cli")
+    fields = dict(
+        title=title,
+        project="example-app",
+        source="cli",
+        source_id=source_id,
+        trust="trusted",
+        risk=None,
+    )
+    fields.update(extra)
+    return store.create_task(**fields)
+
+
+def test_create_makes_workspace_layout(tmp_path):
+    home = tmp_path / "home"
+    Store.create(home).close()
+    for name in WORKSPACE_DIRS:
+        assert (home / name).is_dir()
+    assert (home / "state.db").is_file()
+
+
+def test_create_is_safe_to_run_twice(tmp_path):
+    home = tmp_path / "home"
+    with Store.create(home) as s:
+        add(s)
+    with Store.create(home) as s:
+        assert len(s.list_tasks()) == 1
+
+
+def test_open_missing_workspace(tmp_path):
+    with pytest.raises(WorkspaceError, match="ai-taskyard init"):
+        Store.open(tmp_path / "nowhere")
+
+
+def test_open_rejects_other_schema_version(tmp_path):
+    home = tmp_path / "home"
+    Store.create(home).close()
+    db = sqlite3.connect(home / "state.db")
+    db.execute("UPDATE meta SET value = '99' WHERE key = 'schema_version'")
+    db.commit()
+    db.close()
+    with pytest.raises(WorkspaceError, match="different version"):
+        Store.open(home)
+
+
+def test_ids_count_up(store):
+    assert [add(store).id for _ in range(3)] == ["T-0001", "T-0002", "T-0003"]
+    assert store.new_source("folder") == "S-0004"
+
+
+def test_task_folder_and_file(store):
+    task = add(store, what="Details here", source_texts={"typed.txt": "Fix the login page\n"})
+    folder = store.task_dir(task.id)
+    assert (folder / "source" / "typed.txt").read_text(encoding="utf-8") == "Fix the login page\n"
+    on_disk = Task.from_markdown(store.task_file(task.id).read_text(encoding="utf-8"))
+    assert on_disk == task
+    assert on_disk.what == "Details here"
+
+
+def test_source_files_are_copied(store, tmp_path):
+    original = tmp_path / "request.txt"
+    original.write_text("please fix", encoding="utf-8")
+    task = add(store, source_files=[original])
+    assert (store.task_dir(task.id) / "source" / "request.txt").read_text() == "please fix"
+    assert original.exists()
+
+
+def test_new_task_state_and_event(store):
+    task = add(store)
+    row = store.get_task(task.id)
+    assert row.state == "new"
+    assert row.title == "Fix the login page"
+    events = store.events(task.id)
+    assert [(e.kind, e.to_state) for e in events] == [("created", "new")]
+
+
+def test_set_state_records_event(store):
+    task = add(store)
+    store.set_state(task.id, "queued", "trusted source")
+    assert store.get_task(task.id).state == "queued"
+    last = store.events(task.id)[-1]
+    assert (last.from_state, last.to_state, last.message) == ("new", "queued", "trusted source")
+
+
+def test_set_state_blocks_moves_not_in_the_table(store):
+    task = add(store)
+    with pytest.raises(InvalidMove):
+        store.set_state(task.id, "done")
+    with pytest.raises(InvalidMove):
+        store.set_state(task.id, "sleeping")
+    assert store.get_task(task.id).state == "new"
+    assert len(store.events(task.id)) == 1
+
+
+def test_unknown_task(store):
+    with pytest.raises(TaskNotFound):
+        store.get_task("T-9999")
+    with pytest.raises(TaskNotFound):
+        store.set_state("T-9999", "queued")
+
+
+def test_get_task_accepts_lower_case_id(store):
+    task = add(store)
+    assert store.get_task(task.id.lower()).id == task.id
+
+
+def test_list_filters_by_state(store):
+    first, second = add(store, "one"), add(store, "two")
+    store.set_state(second.id, "awaiting_approval")
+    assert [t.id for t in store.list_tasks()] == [first.id, second.id]
+    assert [t.id for t in store.list_tasks("awaiting_approval")] == [second.id]
+    assert store.list_tasks("done") == []
+
+
+def test_failed_create_records_nothing(store):
+    with pytest.raises(ValueError):
+        add(store, risk="extreme")
+    assert store.list_tasks() == []
+    # the next task still gets the first ID
+    assert add(store).id == "T-0001"
+
+
+def test_sources_finish(store):
+    source_id = store.new_source("folder", "a.txt", "inbox/processed/S-0001-a.txt")
+    assert [s.id for s in store.unfinished_sources("folder")] == [source_id]
+    assert store.unfinished_sources("cli") == []
+    store.finish_source(source_id)
+    assert store.unfinished_sources("folder") == []
+
+
+def test_two_connections_share_state(tmp_path):
+    home = tmp_path / "home"
+    Store.create(home).close()
+    with Store.open(home) as a, Store.open(home) as b:
+        add(a, "from a")
+        add(b, "from b")
+        assert [t.title for t in a.list_tasks()] == ["from a", "from b"]
+        assert [t.id for t in b.list_tasks()] == ["T-0001", "T-0002"]
+
+
+def test_workspace_path_kept(tmp_path):
+    with Store.create(tmp_path / "home") as s:
+        assert s.workspace == Path(tmp_path / "home")
+        assert s.task_file("T-0001") == tmp_path / "home" / "tasks" / "T-0001" / "task.md"
