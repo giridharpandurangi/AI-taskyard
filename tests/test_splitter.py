@@ -172,7 +172,11 @@ def test_an_input_asking_for_two_things_becomes_two_tasks(harness, home):
         h.store.events("T-0002")[0].message == "split from T-0001's input (S-0001) by the splitter"
     )
     assert h.store.events("T-0002")[-1].message == "folder is a trusted source"
-    assert "splitter: 2 requests, now tasks T-0001, T-0002" in h.said
+    assert h.said[-2:] == [
+        "splitter: its input asks for 2 things, now tasks T-0001, T-0002. This one is: Add a "
+        "dark mode switch",
+        "split from T-0001's input: Fix the spelling of recieve",
+    ]
 
     (request,) = h.runner.requests
     assert request.role == "splitter"

@@ -277,9 +277,13 @@ class Splitter:
             return
         ids = split_task(self.store, row, requests, item.seq)
         self.streak = Streak()
-        for task_id, request in zip(ids, requests, strict=True):
+        self.say(
+            row.id,
+            f"splitter: its input asks for {len(ids)} things, now tasks {', '.join(ids)}. "
+            f"This one is: {requests[0].title}",
+        )
+        for task_id, request in zip(ids[1:], requests[1:], strict=True):
             self.say(task_id, f"split from {row.id}'s input: {request.title}")
-        self.say(row.id, f"splitter: {len(ids)} requests, now tasks {', '.join(ids)}")
 
     def _failed(self, item: SplitItem, runner_name: str, kind: str, problem: str) -> None:
         """The run itself failed: mechanical, handled by code (SPEC.md 6.7)."""
