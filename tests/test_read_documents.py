@@ -2,6 +2,7 @@
 
 import sys
 import zipfile
+from io import BytesIO
 from pathlib import Path
 
 import pypdf
@@ -17,9 +18,18 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def test_the_samples_are_up_to_date():
     for name, data in samples().items():
-        assert (FIXTURES / name).read_bytes() == data, (
+        assert _content(name, (FIXTURES / name).read_bytes()) == _content(name, data), (
             f"run tests/fixtures/make_fixtures.py ({name})"
         )
+
+
+def _content(name: str, data: bytes) -> object:
+    """A file's content. For a .docx, what is inside the zip: Python versions compress the
+    same content to different bytes (3.14 on Windows uses zlib-ng)."""
+    if not name.endswith(".docx"):
+        return data
+    with zipfile.ZipFile(BytesIO(data)) as package:
+        return [(info.filename, package.read(info)) for info in package.infolist()]
 
 
 # --- PDF ---------------------------------------------------------------------------------------
