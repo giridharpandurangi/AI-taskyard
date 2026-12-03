@@ -6,9 +6,10 @@ worker agents do them in isolated git worktrees, and an independent verifier che
 the result before anything counts as done. What was learned is saved for next time,
 and a daily log records what happened.
 
-> **Status:** early development. Milestones M1 to M7 are built: you can add tasks from the
-> command line or an inbox folder, set up AI tools as runners, and have `ai-taskyard run` take
-> each task through preflight, a plan from a lead "orchestrator" AI, an AI worker in its own
+> **Status:** early development. Milestones M1 to M8 are built: you can add tasks from the
+> command line or an inbox folder (text, Markdown, PDF and Word files; a file asking for
+> several things becomes one task per request), set up AI tools as runners, and have
+> `ai-taskyard run` take each task through preflight, a plan from a lead "orchestrator" AI, an AI worker in its own
 > git worktree, an evidence check, an independent AI verifier, your project's own tests and a
 > close check, ending with a branch for you to review and merge. The orchestrator also sets
 > each task's risk level, answers the worker's questions, decides what to do after a failed
@@ -63,6 +64,43 @@ in a fresh copy where nothing is installed yet, so put any setup in `test_comman
 example `npm ci && npm test`. The results go to the task's `preflight.md` (shown by
 `ai-taskyard show`). A ready task moves to `planning`; one with a problem moves to
 `needs_you`, with what to fix.
+
+### What the inbox takes
+
+`ai-taskyard run` checks the inbox folder every 10 seconds. It reads `.txt`, `.md` and Word
+(`.docx`) files itself, and PDF files once you add the PDF add-on (`pip install
+"ai-taskyard[pdf]"`; `doctor` says if it's missing). A PDF that is only a scanned image has no
+text to read; it is flagged to you, like any file that can't be read, and kept with its task.
+Long files are cut at 100,000 characters for the AI; the whole file is always kept.
+
+A file can be written as a task: a `title:` in its front matter, and `## What` and
+`## Done when` sections (see SPEC.md 6.14). Front matter can also set `project:`, `risk:` and
+`priority:`. Any other file is plain text: its first line becomes the title.
+
+**One input, several tasks.** A plain-text input that asks for several separate things (a
+document listing three changes, say) becomes one task per request, all sharing its source id
+(`S-0001`). A short AI call, the **splitter**, makes that judgement: it gets the text and
+nothing else, and prints the list of requests. Text typed with `ai-taskyard add` and files
+written as a task are never split. Until the splitter is done, the task waits in the queue;
+`show` says so, and afterwards lists the tasks its input became. If the splitter fails twice,
+gives an answer that can't be used twice, finds more than 10 requests, or its runner is paused,
+the input simply stays one task, with a note saying why. Set the `splitter` role in `[roles]`
+to a cheap model.
+
+**Trust.** The inbox is trusted by default. With `trusted = false` under `[intake.folder]`,
+its tasks wait for you (`ai-taskyard approve` or `reject`) and are never low risk. Their text
+reaches no AI, the splitter included, before you approve it; approving an input approves
+every task split from it.
+
+**The first time the inbox is switched on**, files already in it are moved to `inbox/skipped/`
+rather than all becoming tasks at once; move one back to take it in. Set
+`import_existing = true` under `[intake.folder]` to take them all in instead. A workspace made
+with `init` has its inbox switched on from the start.
+
+**Health.** Every check of a source is recorded. After 3 failed checks in a row (the inbox
+folder is missing, say, or a file can't be moved out of it) the source is unhealthy: `doctor`
+and the end of `run --once` say so, and it is checked less often, every 20 s, 40 s and so on
+up to 30 minutes, until it works again.
 
 ### Setting up AI tools
 
@@ -176,7 +214,7 @@ ai-taskyard show T-0001       # its plan, report, verdicts, checks and history
 ai-taskyard stop T-0001       # stop it now; it waits for you, worktree kept
 ai-taskyard retry T-0001      # you fixed what it needed: back to the queue
 ai-taskyard answer T-0005 --text "Use the v2 API"   # answer its open question
-ai-taskyard approve T-0002    # a task waiting for your OK joins the queue
+ai-taskyard approve T-0002    # a task waiting for your OK joins the queue (split first)
 ai-taskyard reject T-0002     # ...or doesn't
 ai-taskyard signoff T-0003    # high-risk work you've reviewed can close
 ai-taskyard send-back T-0003 --notes "Keep the old flag working"   # ...or goes back

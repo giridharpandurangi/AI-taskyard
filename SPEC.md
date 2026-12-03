@@ -2,8 +2,8 @@
 
 |            |                                                                       |
 |------------|-----------------------------------------------------------------------|
-| Status     | **v0.4, approved by the owner on 2 December 2026.** v0.4 adds two optional project settings to the example config (9.3): `test_timeout_minutes` and `failed_test_patterns`. v0.3 renamed the project to AI Taskyard (working name: agent-kit). Changes need the owner's approval. |
-| Date       | 2 December 2026                                                       |
+| Status     | **v0.5, approved by the owner on 3 December 2026.** v0.5 reads Word files with the standard library instead of python-docx, and for an untrusted source runs the splitter only after you approve the input (4, 6.1, 8). v0.4 added two optional project settings to the example config (9.3): `test_timeout_minutes` and `failed_test_patterns`. v0.3 renamed the project to AI Taskyard (working name: agent-kit). Changes need the owner's approval. |
+| Date       | 3 December 2026                                                       |
 | License    | MIT                                                                   |
 | Visual     | `docs/flow.html` shows this whole spec as one diagram.                |
 
@@ -84,11 +84,13 @@ email service, company or cloud.
   anything in: typed text, PDF, Word, email, ...
                  │
                  ▼
-  INTAKE ADAPTER ──► SPLITTER (if one input holds several requests)
+  INTAKE ADAPTER: reads the text, keeps the original
                  │
   trusted source? ── no ──► WAIT FOR YOUR OK
                  │ yes                │ approved
                  ▼◄───────────────────┘
+  SPLITTER (if one input holds several requests)
+                 │
   PREFLIGHT: readiness checks + baseline tests            (plain code)
                  │
   KNOWLEDGE LOOKUP ──► ORCHESTRATOR PLANS ──► PLAN CHECK  (plain code)
@@ -109,7 +111,7 @@ email service, company or cloud.
 
 | Stage | Steps |
 |-------|-------|
-| 1. Come in | An intake adapter reads the input, pulls out the text and keeps the original. The splitter turns multi-request inputs into several tasks. Tasks from untrusted sources wait for your OK. |
+| 1. Come in | An intake adapter reads the input, pulls out the text and keeps the original. Inputs from untrusted sources wait for your OK. Then the splitter turns multi-request inputs into several tasks. |
 | 2. Get ready | Preflight checks the repo, tools, settings and limits, and records a test baseline. The knowledge base is searched. The orchestrator writes a plan, and the plan check confirms it's complete. |
 | 3. Do the work | A worker does the task in its own worktree. A startup check confirms it really began. The watcher checks on it. Its questions go to the orchestrator first. |
 | 4. Check | Evidence check, independent verifier, then the project's tests run by plain code. High-risk tasks also need your sign-off. The close check confirms nothing is left open. |
@@ -151,7 +153,8 @@ changing.
 2. Pulls the text out. File reading is shared, so every adapter can handle every supported file
    type, including email attachments.
 3. Keeps the original input in the task's `source/` folder.
-4. Passes the text to the splitter if needed, then creates the task or tasks.
+4. Creates the task, then passes the text to the splitter if needed, which may turn it into
+   several tasks (for an untrusted source, once you approve the input).
 
 **Supported files in v1:**
 
@@ -159,7 +162,7 @@ changing.
 |------|----------------|
 | `.txt`, `.md` | Built in |
 | `.pdf` | `pypdf` (optional add-on) |
-| `.docx` (Word) | `python-docx` (optional add-on) |
+| `.docx` (Word) | Built in (a `.docx` file is a zip of XML files, read with the standard library) |
 | Anything else | Kept with the task, marked "not readable", and you are told |
 
 A PDF with no text inside (a scanned image) is flagged to you. Reading scanned pages (OCR) is out
@@ -168,7 +171,9 @@ of scope for v1.
 **Splitting:** if one input contains several separate requests (a document listing three
 changes, a message asking for two things), the splitter makes one task per request, all linked by
 the same `source_id`. The splitter is a short, cheap AI call with no tool access: text in, task
-list out. Input typed on the command line is never split.
+list out. Input typed on the command line is never split. For an untrusted source the splitter
+runs only after you approve the input, so no AI reads untrusted text before you have; approving
+the input approves every task split from it.
 
 **Trust:** each adapter has a `trusted` setting in config. By default only the command line and
 your local inbox folder are trusted. Tasks from any other source wait for your approval and start
@@ -584,7 +589,7 @@ The upload step fails on brief network errors. Retry up to 3 times with backoff.
 | **Python 3.12+** | Email (IMAP), SQLite, TOML reading and process control are all built in, and most AI tools and examples are in Python. |
 | **Standard library first** | Fewer dependencies means less to break and less to audit. |
 | **PyYAML** | The only required dependency, used to read front matter. |
-| **pypdf**, **python-docx** | Optional add-ons (`pip install ai-taskyard[pdf,word]`) for reading PDF and Word files. Pure Python, no system packages needed. |
+| **pypdf** | An optional add-on (`pip install ai-taskyard[pdf]`) for reading PDF files. Pure Python, no system packages needed. Word files are read with the standard library. |
 | **SQLite** (`state.db`, a single file) | Task states, events, run records, decision queue, source health. Safe when two processes write at once (`run` and `add`), with no database server to run. |
 | **Markdown + front matter** | Tasks, plans, reports, facts and logs are readable by you and by any AI, and easy to diff in git. |
 | **TOML** config | Easy to read, and Python reads it without extra libraries. |
