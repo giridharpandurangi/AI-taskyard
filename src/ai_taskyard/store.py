@@ -20,7 +20,7 @@ from ai_taskyard.models import (
 )
 from ai_taskyard.redact import printable
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # Folders inside the workspace (SPEC.md 9.2).
 WORKSPACE_DIRS = ("inbox", "inbox/processed", "tasks", "worktrees", "knowledge", "daily")
@@ -210,6 +210,21 @@ _MIGRATIONS: dict[int, list[str]] = {
         SELECT 'folder', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
         WHERE EXISTS (SELECT 1 FROM sources)""",
     ],
+    8: [
+        # The splitter's queue (SPEC.md 6.1): inputs to check for several requests. A task
+        # with a waiting row doesn't leave the queue until the splitter is done with it.
+        """CREATE TABLE IF NOT EXISTS splits (
+            seq      INTEGER PRIMARY KEY,
+            task_id  TEXT NOT NULL REFERENCES tasks(id),
+            step     TEXT NOT NULL DEFAULT 'waiting',  -- waiting | done | dropped
+            tries    INTEGER NOT NULL DEFAULT 0,       -- answers that couldn't be used
+            created  TEXT NOT NULL,
+            started  TEXT,                             -- set while the splitter runs
+            finished TEXT,
+            outcome  TEXT NOT NULL DEFAULT ''
+        )""",
+        "CREATE INDEX IF NOT EXISTS splits_step ON splits(step)",
+    ],
 }
 
 
@@ -339,6 +354,20 @@ class LearningItem:
     tries: int  # unusable answers so far at this step
     created: str
     started: str | None  # set while a run for it is going
+    finished: str | None
+    outcome: str
+
+
+@dataclass
+class SplitItem:
+    """An input the splitter checks for several requests (SPEC.md 6.1)."""
+
+    seq: int
+    task_id: str  # the task the input became
+    step: str  # waiting | done | dropped
+    tries: int  # answers so far that couldn't be used
+    created: str
+    started: str | None  # set while the splitter runs
     finished: str | None
     outcome: str
 
@@ -1172,6 +1201,83 @@ class Store:
             )
         return number
 
+    # --- the splitter's queue (SPEC.md 6.1) ---------------------------------------------------
+
+    def add_split(self, task_id: str) -> int:
+        with self._transaction():
+            self._state_of(task_id)
+            cursor = self._db.execute(
+                "INSERT INTO splits (task_id, created) VALUES (?, ?)", (task_id, now().isoformat())
+            )
+        return int(cursor.lastrowid or 0)
+
+    def splits(self, step: str | None = None, task_id: str | None = None) -> list[SplitItem]:
+        """Splitter items, oldest first, filtered by step and task."""
+        query = f"SELECT {_SPLIT_COLUMNS} FROM splits WHERE 1 = 1"
+        params: list = []
+        if step is not None:
+            query += " AND step = ?"
+            params.append(step)
+        if task_id is not None:
+            query += " AND task_id = ?"
+            params.append(task_id)
+        rows = self._db.execute(query + " ORDER BY seq", params).fetchall()
+        return [SplitItem(*row) for row in rows]
+
+    def split_waiting(self, task_id: str) -> bool:
+        """True while the splitter still has to look at the task's input."""
+        row = self._db.execute(
+            "SELECT 1 FROM splits WHERE task_id = ? AND step = 'waiting'", (task_id,)
+        ).fetchone()
+        return row is not None
+
+    def start_split(self, seq: int) -> None:
+        with self._transaction():
+            self._db.execute(
+                "UPDATE splits SET started = ? WHERE seq = ?", (now().isoformat(), seq)
+            )
+
+    def release_split(self, seq: int, unusable: bool = False) -> int:
+        """Its run ended without a usable answer: it waits to be tried again. `unusable`
+        counts the try. Returns its tries so far."""
+        with self._transaction():
+            self._db.execute(
+                "UPDATE splits SET started = NULL, tries = tries + ? WHERE seq = ?",
+                (int(unusable), seq),
+            )
+            row = self._db.execute("SELECT tries FROM splits WHERE seq = ?", (seq,)).fetchone()
+        return int(row[0]) if row else 0
+
+    def finish_split(self, seq: int, step: str, outcome: str) -> None:
+        assert step in ("done", "dropped")
+        with self._transaction():
+            self._db.execute(
+                "UPDATE splits SET step = ?, started = NULL, finished = ?, outcome = ?"
+                " WHERE seq = ?",
+                (step, now().isoformat(), printable(outcome), seq),
+            )
+
+    def rewrite_task(
+        self, task_id: str, *, title: str, what: str, done_when: str, reason: str
+    ) -> None:
+        """Give a task a new title and text, in state.db and its task.md, and record why."""
+        path = self.task_file(task_id)
+        task = Task.from_markdown(path.read_text(encoding="utf-8"))
+        task.title, task.what, task.done_when = title.strip(), what, done_when
+        text = task.to_markdown()  # validates the fields
+        with self._transaction():
+            self._state_of(task_id)
+            self._db.execute(
+                "UPDATE tasks SET title = ?, updated = ? WHERE id = ?",
+                (task.title, now().isoformat(), task_id),
+            )
+            self._add_event(task_id, "note", None, None, reason)
+            _write_text(path, text)
+
+    def transaction(self) -> _Transaction:
+        """Several changes to state.db that are recorded together, or not at all."""
+        return self._transaction()
+
     # --- internals --------------------------------------------------------------------------
 
     def _transaction(self) -> _Transaction:
@@ -1212,6 +1318,7 @@ _DECISION_COLUMNS = (
 _LEARNING_COLUMNS = (
     "seq, task_id, through_run, step, facts, tries, created, started, finished, outcome"
 )
+_SPLIT_COLUMNS = "seq, task_id, step, tries, created, started, finished, outcome"
 
 
 def _learning_item(row: tuple) -> LearningItem:

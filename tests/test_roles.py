@@ -30,7 +30,9 @@ def task(what: str = "Say hello.", done_when: str = "") -> Task:
     )
 
 
-@pytest.mark.parametrize("role", ["worker", "verifier", "orchestrator", "librarian", "fact-check"])
+@pytest.mark.parametrize(
+    "role", ["worker", "verifier", "orchestrator", "librarian", "fact-check", "splitter"]
+)
 def test_prompt_templates_have_no_unknown_placeholders(role):
     """Every `$name` in a template is one the code fills in."""
     from importlib import resources

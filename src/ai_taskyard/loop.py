@@ -65,6 +65,7 @@ from ai_taskyard.decisions import (
 from ai_taskyard.failures import BACK_TO_WORKER_ON_FIRST_FAIL, NOT_AN_ATTEMPT, Streak
 from ai_taskyard.intake.base import Intake, IntakeReport
 from ai_taskyard.intake.folder import CHECK_EVERY_S
+from ai_taskyard.intake.split import Splitter
 from ai_taskyard.learning import Learner
 from ai_taskyard.preflight import MIN_FREE_DISK_BYTES, READY, WAIT, RunnerChecks, run_preflight
 from ai_taskyard.procs import ShellOutcome, run_shell
@@ -118,7 +119,7 @@ RETRY_AFTER_S = 300  # a task waiting for a runner or for limits is tried again 
 UNUSABLE_TRIES = 2  # an item the orchestrator answers unusably this often goes to you
 MAX_ANSWERS = 3  # rounds of a worker's questions the orchestrator answers before you're asked
 _JOB_WORKTREE = re.compile(
-    r"^(?:T-\d+-(?:verify|tests)-\d+|orchestrator-\d+|librarian-\d+|factcheck-\d+)$"
+    r"^(?:T-\d+-(?:verify|tests)-\d+|orchestrator-\d+|librarian-\d+|factcheck-\d+|splitter-\d+)$"
 )
 
 # What a task's history says while it waits for the orchestrator.
@@ -250,6 +251,10 @@ class Engine:
         self.learner = Learner(
             store, config, self.setup, clock=clock, say=self._say, pause_runner=self._pause_runner
         )
+        # The splitter, for inputs that may ask for several things: one run at a time (6.1).
+        self.splitter = Splitter(
+            store, config, self.setup, clock=clock, say=self._say, pause_runner=self._pause_runner
+        )
 
     # --- running ---------------------------------------------------------------------------
 
@@ -264,7 +269,7 @@ class Engine:
                 changed = self.tick()
                 if changed:
                     continue
-                if self.jobs or self.call or self.learner.busy:
+                if self._busy():
                     sleep(poll_s)
                     continue
                 wait = self._next_retry_in()
@@ -281,13 +286,16 @@ class Engine:
         try:
             while True:
                 if not self.tick():
-                    busy = self.jobs or self.call or self.learner.busy
-                    sleep(1.0 if busy else INBOX_POLL_S)
+                    sleep(1.0 if self._busy() else INBOX_POLL_S)
         except BaseException as exc:
             # Never leave AI tools running with nobody watching them.
             self.stop_all(_why_stopped(exc))
             if not isinstance(exc, KeyboardInterrupt):
                 raise
+
+    def _busy(self) -> bool:
+        """An AI run or test run is going: look again soon."""
+        return bool(self.jobs or self.call or self.learner.busy or self.splitter.busy)
 
     def tick(self) -> int:
         """One pass. Returns how many steps were taken."""
@@ -296,6 +304,7 @@ class Engine:
         self._watch_runs()
         self._intake()
         self._check_disk()
+        self.splitter.tick(self.disk_problem)
         if not self.disk_problem:  # a full disk pauses all new work (SPEC.md 6.7)
             self._preflight_queue()
         self._advance()
@@ -325,6 +334,7 @@ class Engine:
         if self.call is None:
             self._recover_decisions()
         self.learner.recover()
+        self.splitter.recover()
         self._sweep_job_worktrees()
 
     def _recover_decisions(self) -> None:
@@ -385,6 +395,7 @@ class Engine:
             for group in call.groups:
                 self._release(group)
         self.learner.stop(reason)
+        self.splitter.stop(reason)
 
     def _after_interruption(self, task_id: str, kind: str, why: str) -> None:
         state = self.store.get_task(task_id).state
@@ -413,7 +424,7 @@ class Engine:
 
     def _sweep_job_worktrees(self) -> None:
         """Remove the throwaway worktrees an interrupted run left behind: verifier, tests,
-        orchestrator, librarian and fact check."""
+        orchestrator, librarian and fact check, and the splitter's empty folders."""
         folder = self.store.workspace / "worktrees"
         leftovers = [
             p for p in folder.glob("*") if _JOB_WORKTREE.match(p.name) or p.name.startswith("_")
@@ -664,9 +675,10 @@ class Engine:
         waits = [self.retry_at.get(task_id, 0) - self.clock() for task_id in self.retrying]
         if self.call_retry_at > self.clock() and self.store.decisions("waiting"):
             waits.append(self.call_retry_at - self.clock())
-        learning = self.learner.next_retry_in()
-        if learning is not None:
-            waits.append(learning)
+        for part in (self.learner, self.splitter):
+            wait = part.next_retry_in()
+            if wait is not None:
+                waits.append(wait)
         return min(waits) if waits else None
 
     def _forget_retries(self, task_id: str) -> None:
@@ -759,7 +771,7 @@ class Engine:
         for row in next_in_queue(self.store):
             if slots <= 0:
                 break
-            if self._waiting(row.id):
+            if self._waiting(row.id) or self.splitter.holds(row.id):
                 continue
             try:
                 result = run_preflight(
@@ -1044,12 +1056,10 @@ class Engine:
         check = runner.check()
         if not check.ok:
             problem = f"the worker's runner {runner.name} isn't answering ({check.message})"
-        usage = self.store.usage_on(now().date())
-        limits = self.config.limits
-        if usage.runs >= limits.daily_max_runs:
-            problem = f"today's limit of {limits.daily_max_runs} AI runs is used up"
-        elif usage.runtime_s / 3600 >= limits.daily_max_runtime_hours:
-            problem = f"today's limit of {limits.daily_max_runtime_hours:g} AI hours is used up"
+        problem = (
+            failures.limits_used_up(self.store.usage_on(now().date()), self.config.limits)
+            or problem
+        )
         if problem:
             self.retrying.discard(task_id)  # waiting for a runner or limits, not for a retry
             self.retry_at[task_id] = self.clock() + RETRY_AFTER_S

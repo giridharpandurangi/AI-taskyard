@@ -144,7 +144,7 @@ class Learner:
             return
         if runner.name in self.store.paused_runners():
             return  # it waits until the runner is unpaused
-        problem = self._over_limits()
+        problem = failures.limits_used_up(self.store.usage_on(now().date()), self.config.limits)
         if problem:
             if not self.waiting_for_limits:
                 self.say("", f"learning waits: {problem}")
@@ -169,15 +169,6 @@ class Learner:
             startup_s=self.config.limits.worker_startup_seconds,
         )
         self.say(item.task_id, f"{label(kind)} started ({runner.name})")
-
-    def _over_limits(self) -> str:
-        usage = self.store.usage_on(now().date())
-        limits = self.config.limits
-        if usage.runs >= limits.daily_max_runs:
-            return f"today's limit of {limits.daily_max_runs} AI runs is used up"
-        if usage.runtime_s / 3600 >= limits.daily_max_runtime_hours:
-            return f"today's limit of {limits.daily_max_runtime_hours:g} AI hours is used up"
-        return ""
 
     # --- the run --------------------------------------------------------------------------
 

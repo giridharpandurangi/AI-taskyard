@@ -178,7 +178,22 @@ def _print_summary(store: Store) -> None:
             print(f"  {row.id}  {row.state:<17}  ai-taskyard {move}")
     _print_paused(store)
     _print_sources(store)
+    _print_splits(store)
     _print_learning(store)
+
+
+def _print_splits(store: Store) -> None:
+    """Queued inputs the splitter hasn't looked at yet (ones waiting for your OK are above)."""
+    left = [
+        item.task_id
+        for item in store.splits("waiting")
+        if store.get_task(item.task_id).state == "queued"
+    ]
+    if left:
+        print(
+            f"The splitter still has {_plural(len(left), 'input')} to check for several "
+            f"requests ({', '.join(left)}); `ai-taskyard run` goes on with it."
+        )
 
 
 def _print_sources(store: Store) -> None:
@@ -291,7 +306,13 @@ def cmd_task_control(args: argparse.Namespace) -> int:
             unpaused = _unpause_task_runners(store, config, row.id)
         store.set_state(row.id, control.to_state, control.message.format(id=row.id))
         children = _with_children(store, row.id, args.command)
+        to_split = args.command == "approve" and store.split_waiting(row.id)
     print(control.done.format(id=row.id))
+    if to_split:
+        print(
+            "First the splitter checks whether its input asks for several things; any tasks "
+            "split from it are approved with it."
+        )
     if children:
         print(f"Its child tasks too: {', '.join(children)}.")
     for name in unpaused:
@@ -474,6 +495,8 @@ def cmd_show(args: argparse.Namespace) -> int:
         checks = store.checks_for(row.id)
         children = store.children(row.id)
         learned = _learned(store, row.id)
+        same_input = store.tasks_for_source(row.source_id)
+        to_split = store.split_waiting(row.id)
 
     print(f"{row.id}  {row.title}")
     print(f"State:    {row.state} (since {_when(row.updated)})")
@@ -491,6 +514,12 @@ def cmd_show(args: argparse.Namespace) -> int:
         print(f"Parent:   {row.parent_id} (this is one of its child tasks)")
     if children:
         print(f"Children: {', '.join(f'{c.id} ({c.state})' for c in children)}")
+    if len(same_input) > 1:
+        print(f"Split:    its input became tasks {', '.join(same_input)}")
+    if to_split:
+        print(
+            "Split:    waiting for the splitter to check whether its input asks for several things"
+        )
     for line in learned:
         print(line)
 

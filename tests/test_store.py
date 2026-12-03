@@ -473,6 +473,25 @@ def test_upgrading_to_version_7_keeps_an_inbox_in_use_switched_on(tmp_path, had_
         assert store.source_checks_on(date(2026, 12, 1)) == {}
 
 
+def test_upgrading_to_version_8_adds_the_splitters_queue(tmp_path):
+    home = tmp_path / "home"
+    with Store.create(home) as store:
+        task_id = add(store).id
+        store._db.execute("DROP TABLE splits")
+        store._db.execute("UPDATE meta SET value = '7' WHERE key = 'schema_version'")
+        store._db.commit()
+    with Store.open(home) as store:
+        assert store.splits() == []  # tasks from before aren't split
+        seq = store.add_split(task_id)
+        assert store.split_waiting(task_id)
+        store.start_split(seq)
+        assert store.release_split(seq, unusable=True) == 1
+        store.finish_split(seq, "done", "it asks for one thing")
+        (item,) = store.splits(task_id=task_id)
+        assert (item.step, item.tries, item.started) == ("done", 1, None)
+        assert not store.split_waiting(task_id)
+
+
 def test_upgrading_to_version_6_doesnt_learn_from_old_tasks(tmp_path):
     """Tasks that ended before there was a librarian aren't all learned from at once."""
     home = tmp_path / "home"

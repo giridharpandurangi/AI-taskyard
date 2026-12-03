@@ -7,7 +7,8 @@ source is unhealthy and needs you, and it is checked less and less often until i
 The first time a source is switched on, whatever is already in it is skipped, unless its
 `import_existing` is set, so connecting a full source never floods the queue. Then the core
 reads each input, picks the title and project, applies trust and risk rules, creates the task
-and sets its first state.
+and sets its first state. An input that may ask for several things also waits for the splitter
+(split.py) before it leaves the queue.
 """
 
 from __future__ import annotations
@@ -196,6 +197,9 @@ class _Content:
     readable: bool
     unreadable_why: str
     notes: list[str]
+    # Text that may ask for several things: not empty, and not written as a task file (a
+    # title in its front matter, or task sections), which says what the one task is.
+    may_split: bool
 
 
 def accept(store: Store, config: Config, item: IncomingItem) -> list[Task]:
@@ -203,6 +207,8 @@ def accept(store: Store, config: Config, item: IncomingItem) -> list[Task]:
 
     Trusted sources go to `queued`. Untrusted sources, and inputs with a problem you need to
     see (unreadable file, no project), go to `awaiting_approval` with the reason recorded.
+    An input that may ask for several things also joins the splitter's queue; the splitter
+    looks at it once the task is queued (for an untrusted source: once you approve it).
     """
     content = _read(item)
     notes = list(item.notes) + content.notes  # recorded on the task
@@ -242,6 +248,8 @@ def accept(store: Store, config: Config, item: IncomingItem) -> list[Task]:
     )
     for note in notes:
         store.add_note(task.id, note)
+    if content.may_split and not problems and item.adapter != "cli":  # SPEC.md 6.1
+        store.add_split(task.id)
 
     if problems:
         store.set_state(task.id, "awaiting_approval", "needs a look: " + "; ".join(problems))
@@ -284,10 +292,12 @@ def _read(item: IncomingItem) -> _Content:
     title = item.title or _text_field(meta, "title") or _title_from_text(body)
     if not title and item.file is not None:
         title = Path(item.name).stem
-    title = _one_line(title or "Untitled task")
+    title = one_line(title or "Untitled task")
     if not what:
         what = title
-    return _Content(title, what, done_when, meta, readable, unreadable_why, notes)
+    task_file = has_sections or bool(_text_field(meta, "title"))
+    may_split = readable and bool(body.strip()) and not task_file
+    return _Content(title, what, done_when, meta, readable, unreadable_why, notes, may_split)
 
 
 def _title_from_text(text: str) -> str:
@@ -298,7 +308,7 @@ def _title_from_text(text: str) -> str:
     return ""
 
 
-def _one_line(text: str) -> str:
+def one_line(text: str) -> str:
     title = " ".join(text.split())
     if len(title) > MAX_TITLE:
         title = title[: MAX_TITLE - 3].rstrip() + "..."

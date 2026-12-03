@@ -16,8 +16,13 @@ out: a first failed evidence check and a first verifier fail go straight back to
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from ai_taskyard.runners.base import FailureKind
+
+if TYPE_CHECKING:
+    from ai_taskyard.config import Limits
+    from ai_taskyard.store import Usage
 
 RETRY_AFTER_CRASH_S = 60
 RATE_LIMIT_WINDOW_S = 30 * 60
@@ -103,6 +108,15 @@ def succeeded(streak: Streak) -> None:
     """A run of this role ended without a mechanical failure: the streak is over."""
     streak.crashes = streak.rate_limits = 0
     streak.rate_limited_since = None
+
+
+def limits_used_up(usage: Usage, limits: Limits) -> str:
+    """Which of today's limits on AI runs (SPEC.md 6.12) is used up; empty if neither."""
+    if usage.runs >= limits.daily_max_runs:
+        return f"today's limit of {limits.daily_max_runs} AI runs is used up"
+    if usage.runtime_s / 3600 >= limits.daily_max_runtime_hours:
+        return f"today's limit of {limits.daily_max_runtime_hours:g} AI hours is used up"
+    return ""
 
 
 def minutes_text(seconds: float) -> str:
