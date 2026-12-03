@@ -65,6 +65,14 @@ def test_round_trip():
     assert Task.from_markdown(task.to_markdown()) == task
 
 
+def test_headings_inside_the_text_are_kept():
+    """A `## Steps` heading in the task's text isn't read back as a section of its own."""
+    task = make_task(what="Fix login\n\n## Steps\n1. Open it", done_when="## Checks\n- It opens")
+    again = Task.from_markdown(task.to_markdown())
+    assert again.what == "Fix login\n\n### Steps\n1. Open it"
+    assert again.done_when == "### Checks\n- It opens"
+
+
 def test_unset_risk_is_written_as_empty():
     text = make_task(risk=None).to_markdown()
     assert "\nrisk:\n" in text

@@ -137,11 +137,11 @@ class Task:
         lines.append("---")
         lines.append("## What")
         if self.what.strip():
-            lines.append(self.what.strip())
+            lines.append(_inside_section(self.what))
         lines.append("")
         lines.append("## Done when")
         if self.done_when.strip():
-            lines.append(self.done_when.strip())
+            lines.append(_inside_section(self.done_when))
         return "\n".join(lines) + "\n"
 
     @classmethod
@@ -170,6 +170,13 @@ class Task:
         )
         task.validate()
         return task
+
+
+def _inside_section(text: str) -> str:
+    """Text for a task file section. Its own `## ` headings become `### `, so reading the
+    file back doesn't take them for the start of a new section and lose what follows."""
+    lines = text.strip().splitlines()
+    return "\n".join("#" + line if line.startswith("## ") else line for line in lines)
 
 
 def yaml_scalar(value: object) -> str:
