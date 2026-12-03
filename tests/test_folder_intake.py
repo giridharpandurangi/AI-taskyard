@@ -1,5 +1,6 @@
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +10,8 @@ from ai_taskyard.intake.folder import FolderAdapter
 from ai_taskyard.loop import run_intake
 from ai_taskyard.models import Task
 from ai_taskyard.store import Store
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def drop(home, name: str, content: str | bytes = "Fix the header\n", age: float = 60.0):
@@ -110,6 +113,27 @@ def test_unreadable_file_is_kept_and_you_are_told(home):
     assert state(home, "T-0001") == "awaiting_approval"
     with Store.open(home) as store:
         assert "can't be read" in store.events("T-0001")[-1].message
+
+
+@pytest.mark.parametrize("name", ["two-changes.pdf", "two-changes.docx"])
+def test_pdf_and_word_files_become_tasks(home, name):
+    drop(home, name, (FIXTURES / name).read_bytes())
+    intake(home)
+    task = read_task(home, "T-0001")
+    assert task.title == "Changes for the example app"
+    assert 'Fix the spelling of "recieve" on the sign-up page.' in task.what
+    assert (home / "tasks" / "T-0001" / "source" / name).read_bytes() == (
+        FIXTURES / name
+    ).read_bytes()
+
+
+def test_scanned_pdf_waits_for_you_with_the_reason(home):
+    drop(home, "scan.pdf", (FIXTURES / "scanned.pdf").read_bytes())
+    intake(home)
+    assert state(home, "T-0001") == "awaiting_approval"
+    with Store.open(home) as store:
+        reason = store.events("T-0001")[-1].message
+    assert "scan.pdf can't be read: the PDF has no text in it (a scanned image?)" in reason
 
 
 def test_bad_front_matter_is_noted_not_fatal(home):

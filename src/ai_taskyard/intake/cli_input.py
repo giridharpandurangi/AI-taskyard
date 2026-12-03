@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ai_taskyard.config import Config
 from ai_taskyard.intake.base import IncomingItem, accept
-from ai_taskyard.intake.read import READERS, is_supported
+from ai_taskyard.intake.read import READERS, is_supported, read_file
 from ai_taskyard.models import Task
 from ai_taskyard.store import Store
 
@@ -42,7 +42,10 @@ def add_from_cli(
             raise AddError(f"no such file: {file}")
         if not is_supported(file):
             supported = ", ".join(sorted(READERS))
-            raise AddError(f"can't read {file.suffix or 'that'} files yet (supported: {supported})")
+            raise AddError(f"can't read {file.suffix or 'that'} files (supported: {supported})")
+        result = read_file(file)
+        if not result.readable:
+            raise AddError(f"can't read {file.name}: {result.note}")
 
     source_id = store.new_source(ADAPTER, original_name=file.name if file else "")
     item = IncomingItem(

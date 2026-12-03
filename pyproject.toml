@@ -20,7 +20,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+pdf = ["pypdf>=6"]  # reading PDF files (SPEC.md 6.1)
+dev = ["pytest>=8", "ruff>=0.6", "pypdf>=6"]
 
 [project.scripts]
 ai-taskyard = "ai_taskyard.cli:main"

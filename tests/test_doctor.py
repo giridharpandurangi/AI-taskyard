@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from ai_taskyard.doctor import FAIL, WARN, count, run_doctor
+from ai_taskyard.intake.read.pdf import PDF_ADD_ON
 
 STUB = (Path(__file__).parent / "fixtures" / "agent_stub.py").as_posix()
 PYTHON = Path(sys.executable).as_posix()
@@ -149,6 +150,18 @@ def test_email_switched_on_warns(home, repo):
     assert any(
         "email intake comes in a later milestone" in w for w in messages(run_doctor(home), WARN)
     )
+
+
+def test_file_types_read(home, repo, monkeypatch):
+    (home / "config.toml").write_text(good_config(repo), encoding="utf-8")
+    assert ("ok", "files read: .docx, .md, .pdf, .txt") in findings(run_doctor(home), "Intake")
+    monkeypatch.setitem(sys.modules, "pypdf", None)  # the PDF add-on isn't installed
+    intake = findings(run_doctor(home), "Intake")
+    assert ("ok", "files read: .docx, .md, .txt") in intake
+    assert (
+        "warn",
+        ".pdf files can't be read until you add the add-on: " + PDF_ADD_ON,
+    ) in intake
 
 
 def test_bad_config_stops_early(home):

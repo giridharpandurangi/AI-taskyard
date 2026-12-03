@@ -1,8 +1,12 @@
+from pathlib import Path
+
 import pytest
 
 from ai_taskyard.cli import main
 from ai_taskyard.models import Task
 from ai_taskyard.store import Store
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def task_file(home, task_id="T-0001") -> Task:
@@ -95,11 +99,35 @@ def test_add_missing_file(run, tmp_path):
 
 
 def test_add_unsupported_file(run, tmp_path):
+    sheet = tmp_path / "plan.xls"
+    sheet.write_bytes(b"\xd0\xcf")
+    code, _, err = run("add", "Fix it", "--project", "example-app", "--file", str(sheet))
+    assert code == 1
+    assert "can't read .xls files (supported: .docx, .md, .pdf, .txt)" in err
+
+
+def test_add_unreadable_file(run, tmp_path):
     pdf = tmp_path / "spec.pdf"
     pdf.write_bytes(b"%PDF-1.4")
     code, _, err = run("add", "Fix it", "--project", "example-app", "--file", str(pdf))
     assert code == 1
-    assert "can't read .pdf files yet" in err
+    assert "can't read spec.pdf: the PDF can't be read" in err
+
+
+def test_add_scanned_pdf(run):
+    scanned = FIXTURES / "scanned.pdf"
+    code, _, err = run("add", "Fix it", "--project", "example-app", "--file", str(scanned))
+    assert code == 1
+    assert "the PDF has no text in it (a scanned image?)" in err
+
+
+def test_add_word_file(run, home):
+    word = FIXTURES / "two-changes.docx"
+    code, out, _ = run("add", "Two changes", "--project", "example-app", "--file", str(word))
+    assert code == 0
+    task = (home / "tasks" / "T-0001" / "task.md").read_text(encoding="utf-8")
+    assert "- Add a dark mode switch to the settings page." in task
+    assert (home / "tasks" / "T-0001" / "source" / "two-changes.docx").is_file()
 
 
 def test_add_empty_title(run):

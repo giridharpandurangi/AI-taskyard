@@ -63,6 +63,7 @@ class _Content:
     done_when: str
     meta: dict
     readable: bool
+    unreadable_why: str
     notes: list[str]
 
 
@@ -77,7 +78,7 @@ def accept(store: Store, config: Config, item: IncomingItem) -> list[Task]:
     problems: list[str] = []  # these also hold the task for you to look at
 
     if not content.readable:
-        problems.append("the file can't be read")
+        problems.append(f"{item.name} can't be read: {content.unreadable_why}")
     project = item.project or _text_field(content.meta, "project") or ""
     if not project and len(config.projects) == 1:
         project = next(iter(config.projects))
@@ -123,11 +124,13 @@ def accept(store: Store, config: Config, item: IncomingItem) -> list[Task]:
 def _read(item: IncomingItem) -> _Content:
     notes: list[str] = []
     meta: dict = {}
-    readable = True
+    readable, unreadable_why = True, ""
     if item.file is not None:
         result = read_file(item.file)
         readable = result.readable
-        if result.note:
+        if not readable:
+            unreadable_why = result.note
+        elif result.note:
             notes.append(f"{item.name}: {result.note}")
         text = result.text
     else:
@@ -153,7 +156,7 @@ def _read(item: IncomingItem) -> _Content:
     title = _one_line(title or "Untitled task")
     if not what:
         what = title
-    return _Content(title, what, done_when, meta, readable, notes)
+    return _Content(title, what, done_when, meta, readable, unreadable_why, notes)
 
 
 def _title_from_text(text: str) -> str:

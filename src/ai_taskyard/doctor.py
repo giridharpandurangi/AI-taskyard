@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ai_taskyard.config import Config, ConfigError, load_config
+from ai_taskyard.intake.read import READERS, missing_add_ons
 from ai_taskyard.runners import RunnerSetup, load_runner_setup
 from ai_taskyard.store import WORKSPACE_DIRS, PausedRunner, Store, WorkspaceError
 from ai_taskyard.worktrees import branch_exists, git_version, is_repo
@@ -172,6 +173,12 @@ def _check_intake(workspace: Path, config: Config) -> Section:
             section.ok(f"inbox folder: {inbox}, {trust}")
         else:
             section.fail(f"inbox folder: can't write to {inbox}")
+
+    missing = missing_add_ons()
+    readable = [kind for kind in sorted(READERS) if kind not in missing]
+    section.ok(f"files read: {', '.join(readable)}")
+    for kind, how in missing.items():
+        section.warn(f"{kind} files can't be read until you add the add-on: {how}")
 
     email = config.raw.get("intake", {}).get("email", {})
     if isinstance(email, dict) and email.get("enabled") is True:

@@ -38,13 +38,15 @@ def test_invalid_bytes_replaced(tmp_path):
 
 
 def test_supported_types(tmp_path):
-    assert is_supported(tmp_path / "a.TXT")
-    assert is_supported(tmp_path / "a.md")
-    assert not is_supported(tmp_path / "a.pdf")
+    for name in ("a.TXT", "a.md", "a.pdf", "a.Docx"):
+        assert is_supported(tmp_path / name)
+    assert not is_supported(tmp_path / "a.doc")
     assert not is_supported(tmp_path / "README")
 
 
 def test_read_file_unsupported(tmp_path):
     result = read_file(write(tmp_path, b"\x00", "photo.png"))
     assert not result.readable
-    assert ".png can't be read yet" in result.note
+    assert result.note == ".png files can't be read"
+    no_extension = read_file(write(tmp_path, b"x", "README"))
+    assert no_extension.note == "files without an extension can't be read"
