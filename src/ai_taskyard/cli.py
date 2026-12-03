@@ -18,7 +18,9 @@ from ai_taskyard.config import (
     write_example_config,
 )
 from ai_taskyard.doctor import FAIL, OK, WARN, count, run_doctor
+from ai_taskyard.intake.base import source_label
 from ai_taskyard.intake.cli_input import AddError, add_from_cli
+from ai_taskyard.intake.folder import ADAPTER as FOLDER
 from ai_taskyard.knowledge import (
     DRAFT,
     FACT_STATUSES,
@@ -55,8 +57,14 @@ class CommandError(Exception):
 def cmd_init(args: argparse.Namespace) -> int:
     workspace = resolve_workspace(args.workspace)
     existed = Store.db_path(workspace).exists()
-    Store.create(workspace).close()
-    wrote_config = write_example_config(workspace)
+    with Store.create(workspace) as store:
+        wrote_config = write_example_config(workspace)
+        if not existed:
+            # The inbox is made empty with the workspace: it's switched on from now, so a
+            # file you drop in before the first `run` isn't skipped as "already there".
+            with contextlib.suppress(ConfigError):
+                if load_config(workspace).folder.enabled:
+                    store.connect_source(FOLDER)
     print(f"{'Workspace ready' if existed else 'Created workspace'}: {workspace}")
     if wrote_config:
         print(f"Wrote example config: {workspace / 'config.toml'}")
@@ -154,6 +162,7 @@ def _print_summary(store: Store) -> None:
     rows = store.list_tasks()
     if not rows:
         print("No tasks yet.")
+        _print_sources(store)
         return
     counts = {state: sum(1 for r in rows if r.state == state) for state in STATES}
     shown = ", ".join(f"{n} {state}" for state, n in counts.items() if n)
@@ -168,7 +177,19 @@ def _print_summary(store: Store) -> None:
                 move = f'show {row.id}, then answer {row.id} --text "..."'
             print(f"  {row.id}  {row.state:<17}  ai-taskyard {move}")
     _print_paused(store)
+    _print_sources(store)
     _print_learning(store)
+
+
+def _print_sources(store: Store) -> None:
+    unhealthy = [health for health in store.source_health().values() if not health.healthy]
+    if unhealthy:
+        print("Intake sources that need you (AI Taskyard keeps trying them):")
+        for health in unhealthy:
+            print(
+                f"  {source_label(health.adapter)}: {health.failed_in_row} failed checks in a "
+                f"row; last error: {health.last_error}"
+            )
 
 
 def _print_learning(store: Store) -> None:

@@ -28,7 +28,7 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -63,10 +63,9 @@ from ai_taskyard.decisions import (
     Group,
 )
 from ai_taskyard.failures import BACK_TO_WORKER_ON_FIRST_FAIL, NOT_AN_ATTEMPT, Streak
-from ai_taskyard.intake.base import accept
-from ai_taskyard.intake.folder import FolderAdapter
+from ai_taskyard.intake.base import Intake, IntakeReport
+from ai_taskyard.intake.folder import CHECK_EVERY_S
 from ai_taskyard.learning import Learner
-from ai_taskyard.models import Task
 from ai_taskyard.preflight import MIN_FREE_DISK_BYTES, READY, WAIT, RunnerChecks, run_preflight
 from ai_taskyard.procs import ShellOutcome, run_shell
 from ai_taskyard.redact import printable
@@ -114,7 +113,7 @@ from ai_taskyard.worktrees import (
 # when a slot is free (SPEC.md section 5). A task waiting for its child tasks holds none.
 ACTIVE_STATES = ("preflight", "planning", "working", "checking", "closing")
 _PRIORITY_ORDER = {"high": 0, "normal": 1, "low": 2}
-INBOX_POLL_S = 10  # SPEC.md section 12
+INBOX_POLL_S = CHECK_EVERY_S  # how long `run` sleeps when there's nothing to do
 RETRY_AFTER_S = 300  # a task waiting for a runner or for limits is tried again after this long
 UNUSABLE_TRIES = 2  # an item the orchestrator answers unusably this often goes to you
 MAX_ANSWERS = 3  # rounds of a worker's questions the orchestrator answers before you're asked
@@ -138,15 +137,6 @@ _STATES_FOR = {
     MODE_FAILURE: ("checking", "working"),
     MODE_RUNNING: ("working",),
 }
-
-
-@dataclass
-class IntakeReport:
-    folder_enabled: bool
-    tasks: list[Task] = field(default_factory=list)
-    # Each new task's state right after intake, and why, if it waits for your OK.
-    states: dict[str, str] = field(default_factory=dict)
-    waiting_because: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -250,6 +240,7 @@ class Engine:
         self.verifier_retry: dict[str, tuple[str, int, int]] = {}  # task -> commit, round, try
         self.streaks: dict[tuple[str, str], Streak] = {}  # (task, role) -> failures in a row
         self.disk_problem = ""  # set while the disk is too full for new work
+        self.intake = Intake(store, config, settle_seconds=settle_seconds, clock=clock)
         # The orchestrator: one call at a time (SPEC.md 6.4).
         self.call: OrchestratorCall | None = None
         self.call_watch: Watch | None = None
@@ -750,7 +741,9 @@ class Engine:
     # --- intake and preflight --------------------------------------------------------------
 
     def _intake(self) -> None:
-        report = run_intake(self.store, self.config, settle_seconds=self.settle_seconds)
+        report = self.intake.check()
+        for news in report.news:
+            self._say("", news)
         for task in report.tasks:
             state = report.states[task.id]
             why = report.waiting_because.get(task.id)
@@ -1533,18 +1526,8 @@ def _parse(stamp: str) -> datetime:
 
 
 def run_intake(store: Store, config: Config, *, settle_seconds: float = 1.0) -> IntakeReport:
-    """Check every enabled intake source once and turn what's new into tasks."""
-    report = IntakeReport(folder_enabled=config.folder.enabled)
-    if config.folder.enabled:
-        adapter = FolderAdapter(store, config, settle_seconds=settle_seconds)
-        for item in adapter.poll():
-            for task in accept(store, config, item):
-                report.tasks.append(task)
-                report.states[task.id] = store.get_task(task.id).state
-                if report.states[task.id] == "awaiting_approval":
-                    report.waiting_because[task.id] = store.events(task.id)[-1].message
-            store.finish_source(item.source_id)
-    return report
+    """Check every switched-on intake source once and turn what's new into tasks."""
+    return Intake(store, config, settle_seconds=settle_seconds).check(force=True)
 
 
 def free_slots(store: Store, config: Config) -> int:

@@ -214,7 +214,7 @@ def test_folder_switched_off(home):
     (home / "config.toml").write_text("[intake.folder]\nenabled = false\n", encoding="utf-8")
     drop(home, "a.txt")
     report = intake(home)
-    assert not report.folder_enabled
+    assert report.tasks == [] and report.news == []
     assert (home / "inbox" / "a.txt").exists()
 
 

@@ -1,16 +1,24 @@
-"""What every intake adapter shares: the incoming item, trust, and turning items into tasks.
+"""What every intake adapter shares (SPEC.md 6.1): the incoming item, checking a source, its
+first connection and health, trust, and turning items into tasks.
 
-An adapter only finds new input and says where it came from. The core reads the file, picks
-the title and project, applies trust and risk rules, creates the task and sets its first state.
+An adapter only finds new input and says where it came from. The core checks each source on
+its own timer and records every check as OK or failed: after 3 failed checks in a row the
+source is unhealthy and needs you, and it is checked less and less often until it works again.
+The first time a source is switched on, whatever is already in it is skipped, unless its
+`import_existing` is set, so connecting a full source never floods the queue. Then the core
+reads each input, picks the title and project, applies trust and risk rules, creates the task
+and sets its first state.
 """
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from ai_taskyard.config import Config
+from ai_taskyard.config import Config, SourceSettings
 from ai_taskyard.intake.read import read_file
 from ai_taskyard.models import (
     PRIORITIES,
@@ -23,6 +31,15 @@ from ai_taskyard.models import (
 from ai_taskyard.store import Store
 
 MAX_TITLE = 80
+UNHEALTHY_AFTER = 3  # failed checks in a row (SPEC.md section 12)
+SOURCE_LABELS = {"folder": "the inbox folder"}  # each adapter's name, for people
+
+
+def source_label(adapter: str) -> str:
+    return SOURCE_LABELS.get(adapter, f"the {adapter} source")
+
+
+MAX_CHECK_WAIT_S = 30 * 60  # the longest wait between checks of a failing source
 
 
 @dataclass
@@ -49,11 +66,125 @@ class IncomingItem:
 
 
 class Adapter(Protocol):
-    name: str
+    name: str  # as in config.toml: [intake.NAME]
+    label: str  # for people: "the inbox folder"
+    check_every_s: float
+    skip_hint: str  # where skipped inputs are, and how to take one in after all
+    problems: list[str]  # set by poll(): inputs it couldn't take this time (tried again later)
+
+    def skip_existing(self) -> list[str]:
+        """First connection: mark what's in the source now as seen. Returns what was skipped."""
+        ...
 
     def poll(self) -> list[IncomingItem]:
-        """Check the source and return new inputs."""
+        """Check the source and return new inputs. Raises OSError if the source can't be read."""
         ...
+
+
+@dataclass
+class IntakeReport:
+    tasks: list[Task] = field(default_factory=list)
+    # Each new task's state right after intake, and why, if it waits for your OK.
+    states: dict[str, str] = field(default_factory=dict)
+    waiting_because: dict[str, str] = field(default_factory=dict)
+    news: list[str] = field(default_factory=list)  # about the sources themselves
+
+
+def check_wait(every_s: float, failed_in_row: int) -> float:
+    """Seconds until a source's next check: its usual wait, doubled for each failed check in
+    a row, up to MAX_CHECK_WAIT_S (or its usual wait, if that's longer)."""
+    return min(every_s * 2 ** min(failed_in_row, 20), max(MAX_CHECK_WAIT_S, every_s))
+
+
+class Intake:
+    """Checks every switched-on intake source when it's due, and turns new inputs into tasks."""
+
+    def __init__(
+        self,
+        store: Store,
+        config: Config,
+        *,
+        settle_seconds: float = 1.0,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.store = store
+        self.config = config
+        self.settle_seconds = settle_seconds
+        self.clock = clock
+        self.due: dict[str, float] = {}  # adapter -> clock time of its next check
+
+    def check(self, force: bool = False) -> IntakeReport:
+        """Check the sources that are due (all of them with `force`)."""
+        report = IntakeReport()
+        for adapter, settings in self._sources():
+            if not force and self.clock() < self.due.get(adapter.name, 0.0):
+                continue
+            items, failed_in_row = self._check_source(adapter, settings, report)
+            self.due[adapter.name] = self.clock() + check_wait(adapter.check_every_s, failed_in_row)
+            for item in items:
+                self._take(item, report)
+        return report
+
+    def _sources(self) -> list[tuple[Adapter, SourceSettings]]:
+        from ai_taskyard.intake.folder import FolderAdapter
+
+        sources: list[tuple[Adapter, SourceSettings]] = []
+        if self.config.folder.enabled:
+            folder = FolderAdapter(self.store, self.config, settle_seconds=self.settle_seconds)
+            sources.append((folder, self.config.folder))
+        return sources
+
+    def _check_source(
+        self, adapter: Adapter, settings: SourceSettings, report: IntakeReport
+    ) -> tuple[list[IncomingItem], int]:
+        """One check: connect the first time, then poll. Returns the new inputs and the
+        source's failed checks in a row."""
+        items: list[IncomingItem] = []
+        problem = ""
+        try:
+            if not self.store.is_connected(adapter.name):
+                report.news.append(self._connect(adapter, settings))
+            items = adapter.poll()
+            problem = "; ".join(adapter.problems)
+        except OSError as exc:
+            problem = str(exc) or type(exc).__name__
+        was = self.store.source_health().get(adapter.name)
+        health = self.store.record_source_check(
+            adapter.name, problem, unhealthy_after=UNHEALTHY_AFTER
+        )
+        if problem and health.failed_in_row == UNHEALTHY_AFTER:
+            report.news.append(
+                f"{adapter.label} failed {UNHEALTHY_AFTER} checks in a row ({problem}). It needs "
+                "you; AI Taskyard keeps trying, less often"
+            )
+        elif not problem and was is not None and not was.healthy:
+            report.news.append(f"{adapter.label} works again")
+        return items, health.failed_in_row
+
+    def _connect(self, adapter: Adapter, settings: SourceSettings) -> str:
+        if settings.import_existing:
+            self.store.connect_source(adapter.name)
+            return (
+                f"{adapter.label} is switched on for the first time; what's already in it "
+                "becomes tasks (import_existing = true)"
+            )
+        skipped = adapter.skip_existing()
+        self.store.connect_source(adapter.name)
+        news = f"{adapter.label} is switched on for the first time"
+        if not skipped:
+            return news
+        more = f" and {len(skipped) - 5} more" if len(skipped) > 5 else ""
+        shown = ", ".join(skipped[:5]) + more
+        return f"{news}; what was already in it is skipped ({shown}): {adapter.skip_hint}"
+
+    def _take(self, item: IncomingItem, report: IntakeReport) -> None:
+        for task in accept(self.store, self.config, item):
+            report.tasks.append(task)
+            state = self.store.get_task(task.id).state
+            report.states[task.id] = state
+            if state == "awaiting_approval":
+                report.waiting_because[task.id] = self.store.events(task.id)[-1].message
+        self.store.finish_source(item.source_id)
 
 
 @dataclass

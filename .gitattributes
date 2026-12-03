@@ -1,1 +1,5 @@
 * text=auto eol=lf
+
+# Sample inputs are compared byte for byte (tests/fixtures/make_fixtures.py).
+tests/fixtures/*.pdf binary
+tests/fixtures/*.docx binary

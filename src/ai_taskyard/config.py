@@ -70,7 +70,9 @@ class Limits:
 
 
 @dataclass
-class FolderIntake:
+class SourceSettings:
+    """One intake source's settings: `[intake.NAME]` in config.toml (SPEC.md 6.1)."""
+
     enabled: bool = True
     trusted: bool = True
     import_existing: bool = False
@@ -81,7 +83,7 @@ class Config:
     workspace: Path
     projects: dict[str, Project] = field(default_factory=dict)
     cli_trusted: bool = True
-    folder: FolderIntake = field(default_factory=FolderIntake)
+    folder: SourceSettings = field(default_factory=SourceSettings)
     limits: Limits = field(default_factory=Limits)
     raw: dict = field(default_factory=dict)  # everything, including sections for later milestones
 
@@ -146,7 +148,7 @@ def _parse(workspace: Path, raw: dict) -> Config:
         workspace=workspace,
         projects=projects,
         cli_trusted=_bool(cli, "trusted", "intake.cli", True),
-        folder=FolderIntake(
+        folder=SourceSettings(
             enabled=_bool(folder, "enabled", "intake.folder", True),
             trusted=_bool(folder, "trusted", "intake.folder", True),
             import_existing=_bool(folder, "import_existing", "intake.folder", False),

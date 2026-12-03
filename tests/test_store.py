@@ -457,6 +457,22 @@ def test_fact_numbers_never_repeat(store):
     assert store.next_fact_number() == 9
 
 
+@pytest.mark.parametrize("had_input", [True, False])
+def test_upgrading_to_version_7_keeps_an_inbox_in_use_switched_on(tmp_path, had_input):
+    """A workspace that took input before has been checking its inbox: nothing is skipped."""
+    home = tmp_path / "home"
+    with Store.create(home) as store:
+        if had_input:
+            store.new_source("folder", "a.txt")
+        store._db.execute("DROP TABLE intake_sources")
+        store._db.execute("DROP TABLE source_checks")
+        store._db.execute("UPDATE meta SET value = '6' WHERE key = 'schema_version'")
+        store._db.commit()
+    with Store.open(home) as store:
+        assert store.is_connected("folder") is had_input
+        assert store.source_checks_on(date(2026, 12, 1)) == {}
+
+
 def test_upgrading_to_version_6_doesnt_learn_from_old_tasks(tmp_path):
     """Tasks that ended before there was a librarian aren't all learned from at once."""
     home = tmp_path / "home"

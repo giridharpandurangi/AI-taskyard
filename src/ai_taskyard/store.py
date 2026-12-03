@@ -20,7 +20,7 @@ from ai_taskyard.models import (
 )
 from ai_taskyard.redact import printable
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # Folders inside the workspace (SPEC.md 9.2).
 WORKSPACE_DIRS = ("inbox", "inbox/processed", "tasks", "worktrees", "knowledge", "daily")
@@ -186,6 +186,30 @@ _MIGRATIONS: dict[int, list[str]] = {
         WHERE r.role IN ('worker', 'verifier') AND t.state IN ('done', 'failed', 'needs_you')
         GROUP BY r.task_id""",
     ],
+    7: [
+        # Intake sources (SPEC.md 6.1): when each was first switched on, and its health.
+        """CREATE TABLE IF NOT EXISTS intake_sources (
+            adapter         TEXT PRIMARY KEY,          -- folder | email | ...
+            connected       TEXT NOT NULL DEFAULT '',  -- when it was first switched on
+            failed_in_row   INTEGER NOT NULL DEFAULT 0,
+            last_check      TEXT NOT NULL DEFAULT '',
+            last_ok         TEXT NOT NULL DEFAULT '',
+            last_error      TEXT NOT NULL DEFAULT '',
+            unhealthy_since TEXT NOT NULL DEFAULT ''   -- set after failed checks in a row
+        )""",
+        # Every check of every source, counted per day (local date).
+        """CREATE TABLE IF NOT EXISTS source_checks (
+            day     TEXT NOT NULL,
+            adapter TEXT NOT NULL,
+            ok      INTEGER NOT NULL DEFAULT 0,
+            failed  INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (day, adapter)
+        )""",
+        # A workspace that has had input before this version has been using its inbox.
+        """INSERT INTO intake_sources (adapter, connected)
+        SELECT 'folder', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
+        WHERE EXISTS (SELECT 1 FROM sources)""",
+    ],
 }
 
 
@@ -338,6 +362,23 @@ class Source:
     received: str
 
 
+@dataclass
+class SourceHealth:
+    """An intake source's connection and health (SPEC.md 6.1)."""
+
+    adapter: str
+    connected: str  # when it was first switched on; empty until then
+    failed_in_row: int
+    last_check: str
+    last_ok: str
+    last_error: str
+    unhealthy_since: str  # empty while healthy
+
+    @property
+    def healthy(self) -> bool:
+        return not self.unhealthy_since
+
+
 class Store:
     """The workspace's task folders and state database.
 
@@ -461,6 +502,14 @@ class Store:
                 "UPDATE sources SET stored_path = ? WHERE id = ?", (stored_path, source_id)
             )
 
+    def drop_source(self, source_id: str) -> None:
+        """Forget an input that was never taken in (its file couldn't be moved), so its ID is
+        used again. Refused once any task came from it."""
+        with self._transaction():
+            if self.tasks_for_source(source_id):
+                raise ValueError(f"{source_id} has tasks; it can't be dropped")
+            self._db.execute("DELETE FROM sources WHERE id = ?", (source_id,))
+
     def finish_source(self, source_id: str) -> None:
         """Mark an input as fully turned into tasks."""
         with self._transaction():
@@ -479,6 +528,76 @@ class Store:
             "SELECT id FROM tasks WHERE source_id = ? ORDER BY seq", (source_id,)
         ).fetchall()
         return [row[0] for row in rows]
+
+    # --- intake sources: first connection and health (SPEC.md 6.1) -------------------------
+
+    def connect_source(self, adapter: str) -> None:
+        """Record that an adapter has been switched on. Only the first time counts."""
+        with self._transaction():
+            self._db.execute(
+                "INSERT INTO intake_sources (adapter, connected) VALUES (?, ?)"
+                " ON CONFLICT (adapter) DO UPDATE SET connected = excluded.connected"
+                " WHERE connected = ''",
+                (adapter, now().isoformat()),
+            )
+
+    def is_connected(self, adapter: str) -> bool:
+        health = self.source_health().get(adapter)
+        return health is not None and bool(health.connected)
+
+    def source_health(self) -> dict[str, SourceHealth]:
+        """Every adapter that has been switched on or checked, by name."""
+        rows = self._db.execute(
+            "SELECT adapter, connected, failed_in_row, last_check, last_ok, last_error,"
+            " unhealthy_since FROM intake_sources ORDER BY adapter"
+        ).fetchall()
+        return {row[0]: SourceHealth(*row) for row in rows}
+
+    def record_source_check(
+        self, adapter: str, error: str = "", *, unhealthy_after: int
+    ) -> SourceHealth:
+        """Record one check of a source: OK, or failed with `error`. After `unhealthy_after`
+        failed checks in a row the source is unhealthy, until a check succeeds."""
+        stamp = now()
+        at = stamp.isoformat()
+        with self._transaction():
+            self._db.execute(
+                "INSERT OR IGNORE INTO intake_sources (adapter) VALUES (?)", (adapter,)
+            )
+            row = self._db.execute(
+                "SELECT failed_in_row, unhealthy_since FROM intake_sources WHERE adapter = ?",
+                (adapter,),
+            ).fetchone()
+            if error:
+                failed = row[0] + 1
+                since = row[1] or (at if failed >= unhealthy_after else "")
+                self._db.execute(
+                    "UPDATE intake_sources SET failed_in_row = ?, last_check = ?, last_error = ?,"
+                    " unhealthy_since = ? WHERE adapter = ?",
+                    (failed, at, error, since, adapter),
+                )
+            else:
+                self._db.execute(
+                    "UPDATE intake_sources SET failed_in_row = 0, last_check = ?, last_ok = ?,"
+                    " unhealthy_since = '' WHERE adapter = ?",
+                    (at, at, adapter),
+                )
+            failed_now = 1 if error else 0
+            self._db.execute(
+                "INSERT INTO source_checks (day, adapter, ok, failed) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (day, adapter) DO UPDATE SET ok = ok + excluded.ok,"
+                " failed = failed + excluded.failed",
+                (stamp.date().isoformat(), adapter, 1 - failed_now, failed_now),
+            )
+        return self.source_health()[adapter]
+
+    def source_checks_on(self, day: date) -> dict[str, tuple[int, int]]:
+        """Checks of each source on one day: (ok, failed)."""
+        rows = self._db.execute(
+            "SELECT adapter, ok, failed FROM source_checks WHERE day = ? ORDER BY adapter",
+            (day.isoformat(),),
+        ).fetchall()
+        return {row[0]: (row[1], row[2]) for row in rows}
 
     # --- tasks ------------------------------------------------------------------------------
 

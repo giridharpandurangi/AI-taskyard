@@ -11,9 +11,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ai_taskyard.config import Config, ConfigError, load_config
+from ai_taskyard.intake.folder import ADAPTER as FOLDER
 from ai_taskyard.intake.read import READERS, missing_add_ons
 from ai_taskyard.runners import RunnerSetup, load_runner_setup
-from ai_taskyard.store import WORKSPACE_DIRS, PausedRunner, Store, WorkspaceError
+from ai_taskyard.store import WORKSPACE_DIRS, PausedRunner, SourceHealth, Store, WorkspaceError
 from ai_taskyard.worktrees import branch_exists, git_version, is_repo
 
 OK, WARN, FAIL = "ok", "warn", "fail"
@@ -48,6 +49,7 @@ def run_doctor(workspace: Path) -> list[Section]:
     try:
         with Store.open(workspace) as store:
             paused = store.paused_runners()
+            health = store.source_health()
     except WorkspaceError as exc:
         ws.fail(str(exc))
         return sections
@@ -71,7 +73,7 @@ def run_doctor(workspace: Path) -> list[Section]:
     setup = load_runner_setup(config.raw)
     sections.append(_check_runners(setup, paused))
     sections.append(_check_roles(setup))
-    sections.append(_check_intake(workspace, config))
+    sections.append(_check_intake(workspace, config, health))
     return sections
 
 
@@ -159,7 +161,7 @@ def _check_roles(setup: RunnerSetup) -> Section:
     return section
 
 
-def _check_intake(workspace: Path, config: Config) -> Section:
+def _check_intake(workspace: Path, config: Config, health: dict[str, SourceHealth]) -> Section:
     section = Section("Intake")
     trust = "trusted" if config.cli_trusted else "needs your approval"
     section.ok(f"command line: on, {trust}")
@@ -173,6 +175,7 @@ def _check_intake(workspace: Path, config: Config) -> Section:
             section.ok(f"inbox folder: {inbox}, {trust}")
         else:
             section.fail(f"inbox folder: can't write to {inbox}")
+        _source_health(section, "inbox folder", health.get(FOLDER))
 
     missing = missing_add_ons()
     readable = [kind for kind in sorted(READERS) if kind not in missing]
@@ -186,6 +189,17 @@ def _check_intake(workspace: Path, config: Config) -> Section:
     else:
         section.ok("email: switched off")
     return section
+
+
+def _source_health(section: Section, label: str, health: SourceHealth | None) -> None:
+    """A source that failed its last checks needs you (SPEC.md 6.1)."""
+    if health is None or health.healthy:
+        return
+    since = health.unhealthy_since[:16].replace("T", " ")
+    section.warn(
+        f"{label}: unhealthy since {since}, {health.failed_in_row} failed checks in a row; "
+        f"last error: {health.last_error}"
+    )
 
 
 def _writable(folder: Path) -> bool:
