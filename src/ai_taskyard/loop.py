@@ -29,7 +29,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from ai_taskyard import decisions, failures
@@ -48,6 +48,7 @@ from ai_taskyard.checks import (
     set_plan_risk,
 )
 from ai_taskyard.config import Config, Project
+from ai_taskyard.dailylog import DailyLog
 from ai_taskyard.decisions import (
     CHECKIN,
     FAILURE,
@@ -89,6 +90,7 @@ from ai_taskyard.roles.worker import (
 )
 from ai_taskyard.runners import RunnerConfigError, RunnerSetup, load_runner_setup
 from ai_taskyard.runners.base import FailureKind
+from ai_taskyard.status import RUN_STARTED, RUN_STOPPED, WATCHER_RAN
 from ai_taskyard.store import Baseline, InvalidMove, Store, TaskRow, TaskWork, now
 from ai_taskyard.taskwork import (
     ensure_worktree,
@@ -116,6 +118,7 @@ ACTIVE_STATES = ("preflight", "planning", "working", "checking", "closing")
 _PRIORITY_ORDER = {"high": 0, "normal": 1, "low": 2}
 INBOX_POLL_S = CHECK_EVERY_S  # how long `run` sleeps when there's nothing to do
 RETRY_AFTER_S = 300  # a task waiting for a runner or for limits is tried again after this long
+HEARTBEAT_S = 60  # how often `run` records that its watcher looked, for `status`
 UNUSABLE_TRIES = 2  # an item the orchestrator answers unusably this often goes to you
 MAX_ANSWERS = 3  # rounds of a worker's questions the orchestrator answers before you're asked
 _JOB_WORKTREE = re.compile(
@@ -255,6 +258,10 @@ class Engine:
         self.splitter = Splitter(
             store, config, self.setup, clock=clock, say=self._say, pause_runner=self._pause_runner
         )
+        # The daily log (SPEC.md 6.10), and what `status` reads about this run.
+        self.daily = DailyLog(store, config, clock=clock)
+        self.daily_problem = ""  # the last problem writing it, said once
+        self.next_heartbeat = 0.0
 
     # --- running ---------------------------------------------------------------------------
 
@@ -279,6 +286,8 @@ class Engine:
         except BaseException as exc:
             self.stop_all(_why_stopped(exc))
             raise
+        finally:
+            self._stopped()
 
     def run_forever(self, sleep: Callable[[float], None] = time.sleep) -> None:
         """`run`: keep going until stopped with Ctrl-C."""
@@ -292,6 +301,8 @@ class Engine:
             self.stop_all(_why_stopped(exc))
             if not isinstance(exc, KeyboardInterrupt):
                 raise
+        finally:
+            self._stopped()
 
     def _busy(self) -> bool:
         """An AI run or test run is going: look again soon."""
@@ -310,6 +321,8 @@ class Engine:
         self._advance()
         self._run_decisions()
         self.learner.tick(self.disk_problem)
+        self._heartbeat()
+        self._keep_daily_log(self.daily.tick)
         return len(self.steps) - before
 
     # --- start-up and shutdown -------------------------------------------------------------
@@ -319,6 +332,7 @@ class Engine:
         Interrupted AI runs are recorded. A task whose worker was cut short goes back to the
         queue, which counts as an attempt; one whose checks were cut short checks again; an
         orchestrator call that was cut short is made again."""
+        self.store.set_meta(RUN_STARTED, now().isoformat())
         for job in self.store.jobs():
             if job.task_id in self.jobs:  # this engine's own, still running
                 continue
@@ -396,6 +410,39 @@ class Engine:
                 self._release(group)
         self.learner.stop(reason)
         self.splitter.stop(reason)
+
+    def _stopped(self) -> None:
+        """The run loop is ending: bring the daily log up to date, and say `run` stopped."""
+        self._keep_daily_log(self.daily.update)
+        with contextlib.suppress(Exception):
+            self.store.set_meta(RUN_STOPPED, now().isoformat())
+
+    def _heartbeat(self) -> None:
+        """Once a minute, record that the watcher looked, and when each job last showed
+        activity, for `ai-taskyard status`."""
+        clock = self.clock()
+        if clock < self.next_heartbeat:
+            return
+        self.next_heartbeat = clock + HEARTBEAT_S
+        wall = now()
+        self.store.set_meta(WATCHER_RAN, wall.isoformat())
+        for job in self.jobs.values():
+            if job.watch is not None:
+                quiet = max(0.0, clock - job.watch.last_active)
+                self.store.set_job_activity(job.task_id, wall - timedelta(seconds=quiet))
+
+    def _keep_daily_log(self, step: Callable[[], bool]) -> None:
+        """Write the daily log. A problem with it never stops the work; it's said once."""
+        try:
+            wrote = step()
+        except Exception as exc:
+            problem = f"{type(exc).__name__}: {exc}"
+            if problem != self.daily_problem:
+                self.daily_problem = problem
+                self._say("", f"couldn't write the daily log: {problem}")
+        else:
+            if wrote:
+                self.daily_problem = ""
 
     def _after_interruption(self, task_id: str, kind: str, why: str) -> None:
         state = self.store.get_task(task_id).state
@@ -1514,6 +1561,9 @@ class Engine:
     def _say(self, task_id: str, text: str) -> None:
         step = Step(task_id, printable(text))
         self.steps.append(step)
+        if not task_id:  # news about AI Taskyard as a whole goes in the daily log
+            with contextlib.suppress(Exception):
+                self.store.add_news(step.text)
         if self.on_step:
             self.on_step(step)
 

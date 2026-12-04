@@ -7,9 +7,10 @@ import contextlib
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 
-from ai_taskyard import __version__, knowledge
+from ai_taskyard import __version__, dailylog, knowledge
 from ai_taskyard.config import (
     Config,
     ConfigError,
@@ -40,6 +41,7 @@ from ai_taskyard.redact import printable
 from ai_taskyard.roles.worker import add_note, answer_questions, open_questions
 from ai_taskyard.runlock import RunLock
 from ai_taskyard.runners import RunnerConfigError, load_runner_setup
+from ai_taskyard.status import ANSWER_MOVE, YOUR_MOVE, status_lines
 from ai_taskyard.store import InvalidMove, Store, TaskNotFound, TaskRow, WorkspaceError, now
 from ai_taskyard.taskwork import cleanup
 from ai_taskyard.worktrees import WorktreeError
@@ -136,10 +138,64 @@ def cmd_run(args: argparse.Namespace) -> int:
                 engine.run_until_idle()
                 _print_summary(store)
             else:
-                print(f"AI Taskyard is running on {workspace}. Press Ctrl-C to stop.")
+                print(f"AI Taskyard is running on {workspace}. Press Ctrl-C to stop.", flush=True)
                 engine.run_forever()
                 print("Stopped.")
     return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    workspace = resolve_workspace(args.workspace)
+    config, problem = _config_or_problem(workspace)
+    with Store.open(workspace) as store:
+        for line in status_lines(store, config, config_problem=problem):
+            print(line)
+    return 0
+
+
+def cmd_log(args: argparse.Namespace) -> int:
+    workspace = resolve_workspace(args.workspace)
+    day = _day(args.date)
+    with Store.open(workspace) as store:
+        path = dailylog.log_path(store, day)
+        finalised = store.daily_summary(day) is not None
+        if finalised and path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace")
+        elif day > now().date():
+            raise CommandError(f"{day.isoformat()} hasn't happened yet")
+        elif (
+            finalised
+            or day == now().date()
+            or path.is_file()
+            or store.active_days(day, day + timedelta(days=1))
+        ):
+            config, _ = _config_or_problem(workspace)
+            text = dailylog.render(store, config, day)
+        else:
+            raise CommandError(f"nothing was recorded on {day.isoformat()}")
+    print(printable(text).rstrip())
+    return 0
+
+
+def _day(text: str | None) -> date:
+    """A date for `log`: YYYY-MM-DD, today or yesterday."""
+    today = now().date()
+    if text is None or text.lower() == "today":
+        return today
+    if text.lower() == "yesterday":
+        return today - timedelta(days=1)
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise CommandError(f"{text!r} isn't a date: use YYYY-MM-DD, today or yesterday") from None
+
+
+def _config_or_problem(workspace: Path) -> tuple[Config | None, str]:
+    """The config, or None and what's wrong with it: `status` and `log` still work."""
+    try:
+        return load_config(workspace), ""
+    except ConfigError as exc:
+        return None, str(exc)
 
 
 def _print_step(step: Step) -> None:
@@ -148,14 +204,6 @@ def _print_step(step: Step) -> None:
     print(f"{now():%H:%M:%S}  {label:<6}  {first}", flush=True)
     for line in rest:
         print(f"{'':18}{line}", flush=True)
-
-
-# What you can do about a task waiting for you, by state.
-_YOUR_MOVE = {
-    "awaiting_approval": "approve {id} or reject {id}",
-    "awaiting_signoff": "signoff {id} or send-back {id} --notes ...",
-    "needs_you": "show {id}, fix what it needs, then retry {id}",
-}
 
 
 def _print_summary(store: Store) -> None:
@@ -168,13 +216,13 @@ def _print_summary(store: Store) -> None:
     shown = ", ".join(f"{n} {state}" for state, n in counts.items() if n)
     print()
     print(f"Nothing more to do for now. Tasks: {shown}.")
-    waiting = [r for r in rows if r.state in _YOUR_MOVE]
+    waiting = [r for r in rows if r.state in YOUR_MOVE]
     if waiting:
         print("Waiting for you:")
         for row in waiting:
-            move = _YOUR_MOVE[row.state].format(id=row.id)
+            move = YOUR_MOVE[row.state].format(id=row.id)
             if row.state == "needs_you" and open_questions(store, row.id):
-                move = f'show {row.id}, then answer {row.id} --text "..."'
+                move = ANSWER_MOVE.format(id=row.id)
             print(f"  {row.id}  {row.state:<17}  ai-taskyard {move}")
     _print_paused(store)
     _print_sources(store)
@@ -683,6 +731,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     command("init", cmd_init, "create the workspace and an example config")
     command("doctor", cmd_doctor, "check config, git, projects, runners and intake sources")
+    command("status", cmd_status, "one screen: what needs you, what's running, today's usage")
 
     add = command("add", cmd_add, "add a task")
     add.add_argument("title", help="what the task is, in a few words")
@@ -746,6 +795,11 @@ def build_parser() -> argparse.ArgumentParser:
     run = command("run", cmd_run, "run tasks: intake, preflight, workers, checks (Ctrl-C stops)")
     run.add_argument(
         "--once", action="store_true", help="stop when nothing more can happen without new input"
+    )
+
+    log = command("log", cmd_log, "print a daily log (today's so far, by default)")
+    log.add_argument(
+        "date", nargs="?", metavar="DATE", help="YYYY-MM-DD, today or yesterday (default today)"
     )
     return parser
 

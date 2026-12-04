@@ -7,7 +7,7 @@ import shutil
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from ai_taskyard.models import (
@@ -20,7 +20,7 @@ from ai_taskyard.models import (
 )
 from ai_taskyard.redact import printable
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Folders inside the workspace (SPEC.md 9.2).
 WORKSPACE_DIRS = ("inbox", "inbox/processed", "tasks", "worktrees", "knowledge", "daily")
@@ -233,6 +233,30 @@ _MIGRATIONS: dict[int, list[str]] = {
             position TEXT NOT NULL DEFAULT ''
         )""",
     ],
+    10: [
+        # News about AI Taskyard as a whole rather than one task, like a paused runner or an
+        # intake source's problem, kept for the daily log (SPEC.md 6.10).
+        """CREATE TABLE IF NOT EXISTS news (
+            seq     INTEGER PRIMARY KEY,
+            at      TEXT NOT NULL,
+            message TEXT NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS news_at ON news(at)",
+        "CREATE INDEX IF NOT EXISTS events_at ON events(at)",
+        # Each day's log summary as it was finalised at the end of the day (SPEC.md 6.10).
+        # `late`: AI Taskyard wasn't running then, so it was finalised when it next ran.
+        """CREATE TABLE IF NOT EXISTS daily_logs (
+            day       TEXT PRIMARY KEY,
+            summary   TEXT NOT NULL,
+            finalised TEXT NOT NULL,
+            late      INTEGER NOT NULL DEFAULT 0
+        )""",
+        # When a running job last printed something or changed a file, for `status`.
+        """CREATE TABLE IF NOT EXISTS job_activity (
+            task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+            at      TEXT NOT NULL
+        )""",
+    ],
 }
 
 
@@ -277,6 +301,39 @@ class Event:
     from_state: str | None
     to_state: str | None
     message: str
+    task_id: str = ""
+
+
+@dataclass
+class News:
+    """Something that happened to AI Taskyard as a whole, not to one task."""
+
+    at: str
+    message: str
+
+
+@dataclass
+class RunRecord:
+    """One AI run, as recorded in the runs table."""
+
+    task_id: str | None  # None for a run on behalf of several tasks, like an orchestrator call
+    role: str
+    runner: str
+    started: str
+    duration_s: float
+    exit_code: int | None
+    failure_kind: str | None
+    cost: float | None
+
+
+@dataclass
+class DailySummary:
+    """A day's log summary, finalised at the end of the day (SPEC.md 6.10)."""
+
+    day: str
+    summary: str
+    finalised: str
+    late: bool  # AI Taskyard wasn't running at the end of the day; finalised when it next ran
 
 
 @dataclass
@@ -324,6 +381,7 @@ class JobRecord:
     kind: str  # worker | verifier | tests
     started: str
     runner: str  # empty for tests
+    last_activity: str = ""  # when it last printed something or changed a file
 
 
 @dataclass
@@ -903,6 +961,103 @@ class Store:
         ).fetchone()
         return Usage(runs=int(row[0]), runtime_s=float(row[1]), cost=float(row[2]))
 
+    def runs_on(self, day: date) -> list[RunRecord]:
+        rows = self._db.execute(
+            "SELECT task_id, role, runner, started, duration_s, exit_code, failure_kind, cost"
+            " FROM runs WHERE started >= ? AND started < ? ORDER BY seq",
+            _day_range(day),
+        ).fetchall()
+        return [RunRecord(*row) for row in rows]
+
+    # --- the daily log (SPEC.md 6.10) -------------------------------------------------------
+
+    def add_news(self, message: str) -> None:
+        with self._transaction():
+            self._db.execute(
+                "INSERT INTO news (at, message) VALUES (?, ?)",
+                (now().isoformat(), printable(message)),
+            )
+
+    def news_on(self, day: date) -> list[News]:
+        rows = self._db.execute(
+            "SELECT at, message FROM news WHERE at >= ? AND at < ? ORDER BY seq", _day_range(day)
+        ).fetchall()
+        return [News(*row) for row in rows]
+
+    def events_on(self, day: date) -> list[Event]:
+        """Every task's events on one day, in the order they happened."""
+        rows = self._db.execute(
+            "SELECT at, kind, from_state, to_state, message, task_id FROM events"
+            " WHERE at >= ? AND at < ? ORDER BY seq",
+            _day_range(day),
+        ).fetchall()
+        return [Event(*row) for row in rows]
+
+    def checks_on(self, day: date) -> list[CheckRecord]:
+        rows = self._db.execute(
+            "SELECT task_id, round, kind, passed, detail, at FROM checks"
+            " WHERE at >= ? AND at < ? ORDER BY seq",
+            _day_range(day),
+        ).fetchall()
+        return [CheckRecord(row[0], row[1], row[2], bool(row[3]), row[4], row[5]) for row in rows]
+
+    def decisions_on(self, day: date) -> list[DecisionItem]:
+        """Decision items added on one day."""
+        rows = self._db.execute(
+            f"SELECT {_DECISION_COLUMNS} FROM decisions WHERE created >= ? AND created < ?"
+            " ORDER BY seq",
+            _day_range(day),
+        ).fetchall()
+        return [DecisionItem(*row) for row in rows]
+
+    def active_days(self, since: date, before: date) -> list[date]:
+        """Days from `since` up to (not including) `before` on which anything was recorded."""
+        start, end = since.isoformat(), before.isoformat()
+        rows = self._db.execute(
+            "SELECT DISTINCT substr(at, 1, 10) FROM events WHERE at >= ? AND at < ?"
+            " UNION SELECT substr(at, 1, 10) FROM news WHERE at >= ? AND at < ?"
+            " UNION SELECT substr(started, 1, 10) FROM runs WHERE started >= ? AND started < ?",
+            (start, end, start, end, start, end),
+        ).fetchall()
+        return sorted(date.fromisoformat(row[0]) for row in rows)
+
+    def last_move(self, task_id: str) -> Event | None:
+        """The event that put the task in the state it's in now: when, and why."""
+        row = self._db.execute(
+            "SELECT at, kind, from_state, to_state, message, task_id FROM events"
+            " WHERE task_id = ? AND kind IN ('created', 'state') ORDER BY seq DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        return Event(*row) if row else None
+
+    def daily_summary(self, day: date) -> DailySummary | None:
+        row = self._db.execute(
+            "SELECT day, summary, finalised, late FROM daily_logs WHERE day = ?",
+            (day.isoformat(),),
+        ).fetchone()
+        return DailySummary(row[0], row[1], row[2], bool(row[3])) if row else None
+
+    def save_daily_summary(self, day: date, summary: str, finalised: datetime, late: bool) -> None:
+        """Keep a day's finalised summary. A day is finalised once; later calls change nothing."""
+        with self._transaction():
+            self._db.execute(
+                "INSERT OR IGNORE INTO daily_logs (day, summary, finalised, late)"
+                " VALUES (?, ?, ?, ?)",
+                (day.isoformat(), summary, finalised.isoformat(timespec="seconds"), int(late)),
+            )
+
+    def meta(self, key: str) -> str:
+        row = self._db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return str(row[0]) if row else ""
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._transaction():
+            self._db.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?)"
+                " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
     # --- baselines --------------------------------------------------------------------------
 
     def get_baseline(self, project: str, commit_sha: str, test_command: str) -> Baseline | None:
@@ -1000,15 +1155,28 @@ class Store:
                 "INSERT OR REPLACE INTO jobs (task_id, kind, started, runner) VALUES (?, ?, ?, ?)",
                 (task_id, kind, now().isoformat(), runner),
             )
+            self._db.execute("DELETE FROM job_activity WHERE task_id = ?", (task_id,))
 
     def end_job(self, task_id: str) -> None:
         with self._transaction():
             self._db.execute("DELETE FROM jobs WHERE task_id = ?", (task_id,))
+            self._db.execute("DELETE FROM job_activity WHERE task_id = ?", (task_id,))
 
     def jobs(self) -> list[JobRecord]:
         """Every job recorded as running."""
-        rows = self._db.execute("SELECT task_id, kind, started, runner FROM jobs ORDER BY started")
+        rows = self._db.execute(
+            "SELECT j.task_id, j.kind, j.started, j.runner, COALESCE(a.at, '') FROM jobs j"
+            " LEFT JOIN job_activity a ON a.task_id = j.task_id ORDER BY j.started"
+        )
         return [JobRecord(*row) for row in rows.fetchall()]
+
+    def set_job_activity(self, task_id: str, when: datetime) -> None:
+        with self._transaction():
+            self._db.execute(
+                "INSERT INTO job_activity (task_id, at) VALUES (?, ?)"
+                " ON CONFLICT (task_id) DO UPDATE SET at = excluded.at",
+                (task_id, when.isoformat(timespec="seconds")),
+            )
 
     # --- the decision queue (SPEC.md 6.4) -----------------------------------------------------
 
@@ -1373,6 +1541,11 @@ class _Transaction:
             self._db.execute("COMMIT")
         else:
             self._db.execute("ROLLBACK")
+
+
+def _day_range(day: date) -> tuple[str, str]:
+    """Timestamps on a day (local time, as recorded) sort between these two strings."""
+    return day.isoformat(), (day + timedelta(days=1)).isoformat()
 
 
 def _connect(path: Path) -> sqlite3.Connection:
