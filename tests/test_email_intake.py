@@ -399,10 +399,17 @@ def test_sender_check_notes(ws, mail):
     # A header the sender wrote themselves comes below the one your mail server added.
     forged = make_email("Forged", auth="evil.example; dmarc=pass")
     mail.deliver(b"Authentication-Results: mx.example.net; dmarc=fail\r\n" + forged)
-    check(ws)
+    report = check(ws)
     assert "the mail server's sender check (mx.example.net): DMARC pass, DKIM pass, SPF pass" in (
         notes(ws, "T-0001")
     )
+    # A failed check is also said when the task waits for you.
+    assert report.waiting_because == {
+        "T-0001": "email is not a trusted source",
+        "T-0002": "email is not a trusted source; the mail server's sender check failed",
+        "T-0003": "email is not a trusted source",
+        "T-0004": "email is not a trusted source; the mail server's sender check failed",
+    }
     assert (
         "the mail server's sender check FAILED (mx.example.net): DMARC fail, DKIM none, SPF "
         "softfail. This email may not be from who it says" in notes(ws, "T-0002")
@@ -419,9 +426,17 @@ def test_trusted_email_still_waits_when_the_sender_isnt_confirmed(ws, mail):
     connected(ws)
     mail.deliver(make_email("Confirmed"))
     mail.deliver(make_email("Unconfirmed", auth=None))
+    mail.deliver(make_email("Failed", auth=FAILED))
     report = check(ws)
-    assert report.states == {"T-0001": "queued", "T-0002": "awaiting_approval"}
-    assert report.waiting_because == {"T-0002": "the mail server didn't confirm who sent it"}
+    assert report.states == {
+        "T-0001": "queued",
+        "T-0002": "awaiting_approval",
+        "T-0003": "awaiting_approval",
+    }
+    assert report.waiting_because == {
+        "T-0002": "the mail server didn't confirm who sent it",
+        "T-0003": "the mail server's sender check failed",
+    }
     assert read_task(ws, "T-0001").trust == "trusted"
     assert (read_task(ws, "T-0002").trust, read_task(ws, "T-0002").risk) == (
         "needs-approval",

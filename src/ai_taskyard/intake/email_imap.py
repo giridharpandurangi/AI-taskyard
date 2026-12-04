@@ -343,7 +343,9 @@ class EmailAdapter:
         item.project_hint = self._project_hint(tag)
         sent = f"sent by {_shown(_header(message, 'from'))}" + (f" on {date}" if date else "")
         item.notes = [sent, check.note, *notes]
-        if self.settings.trusted and not check.confirmed:
+        if check.failed:  # said when it waits for you, whether or not email is trusted
+            item.untrusted_because = "the mail server's sender check failed"
+        elif self.settings.trusted and not check.confirmed:
             item.untrusted_because = "the mail server didn't confirm who sent it"
         return item
 
@@ -519,11 +521,19 @@ def html_to_text(html: str) -> str:
 # --- sender, subject and the mail server's sender check ---------------------------------------
 
 
+DMARC_FAILED = ("fail", "quarantine", "reject")
+
+
 @dataclass
 class SenderCheck:
     confirmed: bool  # the mail server says DMARC passed for the From address
     note: str
     verdicts: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def failed(self) -> bool:
+        """The mail server says the From address is not who sent it."""
+        return self.verdicts.get("dmarc") in DMARC_FAILED
 
 
 def sender_check(message: EmailMessage) -> SenderCheck:
@@ -548,7 +558,7 @@ def sender_check(message: EmailMessage) -> SenderCheck:
     dmarc = verdicts.get("dmarc", "")
     if dmarc == "pass":
         return SenderCheck(True, f"the mail server's sender check ({server}): {shown}", verdicts)
-    if dmarc in ("fail", "quarantine", "reject"):
+    if dmarc in DMARC_FAILED:
         note = (
             f"the mail server's sender check FAILED ({server}): {shown}. This email may not be "
             "from who it says"
