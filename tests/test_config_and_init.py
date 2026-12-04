@@ -72,6 +72,13 @@ def test_example_config_loads(tmp_path):
     assert (project.test_timeout_minutes, project.failed_test_patterns) == (30, [])
 
 
+def test_examples_folder_has_the_same_config_init_writes():
+    root = Path(__file__).parents[1]
+    examples = (root / "examples" / "config.example.toml").read_bytes()
+    packaged = (root / "src" / "ai_taskyard" / "data" / "config.example.toml").read_bytes()
+    assert examples == packaged, "copy src/ai_taskyard/data/config.example.toml to examples/"
+
+
 def test_spec_example_config_loads(tmp_path):
     """SPEC.md 9.3 and the code agree on the config's shape."""
     spec = (Path(__file__).parents[1] / "SPEC.md").read_text(encoding="utf-8")

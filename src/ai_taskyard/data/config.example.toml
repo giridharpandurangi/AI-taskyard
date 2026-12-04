@@ -1,6 +1,5 @@
-# AI Taskyard config. Written by `ai-taskyard init`; edit it to suit you.
-# The shape follows SPEC.md section 9.3. Settings for later milestones are here already,
-# so you can see the whole picture; AI Taskyard ignores the ones it doesn't use yet.
+# AI Taskyard config. Written by `ai-taskyard init`; edit it to suit you, then run
+# `ai-taskyard doctor` to check it. The shape follows SPEC.md section 9.3.
 
 workspace = "~/ai-taskyard-home"
 
@@ -12,13 +11,16 @@ test_command = "make test"       # runs in a fresh copy: include any setup, like
 lint_command = "make lint"
 required_env = ["EXAMPLE_API_URL"]
 preflight_commands = ["make deps-check"]
-forbidden_paths = [".env", "secrets/"]
+forbidden_paths = [".env", "secrets/"]  # add your AI tools' settings and instruction files too,
+                                        # like ".claude/" or "AGENTS.md" (see presets/README.md)
 high_risk_paths = ["deploy/", ".ci/"]
 test_timeout_minutes = 30        # optional (default 30): stop the tests after this long
 failed_test_patterns = []        # optional: patterns with one (group) around a failing test's
                                  # name, for test output that isn't recognised (empty = built in)
 
-# Runners start an AI tool. Replace the <...> placeholders with a real tool and model.
+# Runners start an AI tool. Replace the <...> placeholders with a real tool and model, or copy
+# ready-made blocks for Claude Code, Codex CLI or Gemini CLI from the presets/ folder of AI
+# Taskyard's source.
 [runners.strong]
 type = "command"
 command = ["<agent-cli>", "--model", "<strongest-model>", "--effort", "high"]

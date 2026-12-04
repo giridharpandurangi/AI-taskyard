@@ -1,0 +1,81 @@
+# AI Taskyard config. Written by `ai-taskyard init`; edit it to suit you, then run
+# `ai-taskyard doctor` to check it. The shape follows SPEC.md section 9.3.
+
+workspace = "~/ai-taskyard-home"
+
+# One [projects.NAME] table per git repository that tasks are done in.
+[projects.example-app]
+path = "~/code/example-app"
+base_branch = "main"
+test_command = "make test"       # runs in a fresh copy: include any setup, like "npm ci && npm test"
+lint_command = "make lint"
+required_env = ["EXAMPLE_API_URL"]
+preflight_commands = ["make deps-check"]
+forbidden_paths = [".env", "secrets/"]  # add your AI tools' settings and instruction files too,
+                                        # like ".claude/" or "AGENTS.md" (see presets/README.md)
+high_risk_paths = ["deploy/", ".ci/"]
+test_timeout_minutes = 30        # optional (default 30): stop the tests after this long
+failed_test_patterns = []        # optional: patterns with one (group) around a failing test's
+                                 # name, for test output that isn't recognised (empty = built in)
+
+# Runners start an AI tool. Replace the <...> placeholders with a real tool and model, or copy
+# ready-made blocks for Claude Code, Codex CLI or Gemini CLI from the presets/ folder of AI
+# Taskyard's source.
+[runners.strong]
+type = "command"
+command = ["<agent-cli>", "--model", "<strongest-model>", "--effort", "high"]
+prompt = "stdin"                 # stdin | arg | file
+version_command = ["<agent-cli>", "--version"]
+startup_block_patterns = ["sign in", "log in", "trust this folder"]
+
+[runners.standard]
+type = "command"
+command = ["<agent-cli>", "--model", "<standard-model>"]
+prompt = "stdin"
+version_command = ["<agent-cli>", "--version"]
+
+[runners.other]
+type = "command"
+command = ["<another-agent-cli>", "--model", "<model>"]
+prompt = "file"
+version_command = ["<another-agent-cli>", "--version"]
+
+[roles]
+orchestrator = "strong"
+worker = "standard"
+worker_fallback = "other"
+verifier = "other"               # ideally a different provider from the worker
+librarian = "standard"
+splitter = "standard"
+
+[intake.cli]
+trusted = true
+
+[intake.folder]
+enabled = true
+trusted = true
+import_existing = false
+
+[intake.email]                   # one mail folder, read-only, over TLS
+enabled = false
+trusted = false                  # email tasks wait for your approval
+import_existing = false
+host = "imap.example.com"
+port = 993
+username_env = "AI_TASKYARD_IMAP_USER"       # names of environment variables: the login
+password_env = "AI_TASKYARD_IMAP_PASSWORD"   # itself never goes in this file
+folder = "agent-tasks"
+allow_senders = ["you@example.com"]          # emails from anyone else are skipped
+
+[limits]
+max_workers = 2
+worker_run_minutes = 60
+worker_startup_seconds = 120
+max_worker_attempts = 3
+max_child_tasks = 3
+decision_batch = 5
+decision_wait_minutes = 60
+facts_per_lookup = 10
+new_facts_per_task = 5
+daily_max_runs = 100
+daily_max_runtime_hours = 8
