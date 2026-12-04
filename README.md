@@ -6,17 +6,19 @@ worker agents do them in isolated git worktrees, and an independent verifier che
 the result before anything counts as done. What was learned is saved for next time,
 and a daily log records what happened.
 
-> **Status:** early development. Milestones M1 to M9 are built: you can add tasks from the
-> command line, an inbox folder or a mail folder (text, Markdown, PDF and Word files, and
-> emails with their attachments; an input asking for several things becomes one task per
-> request), set up AI tools as runners, and have
-> `ai-taskyard run` take each task through preflight, a plan from a lead "orchestrator" AI, an AI worker in its own
-> git worktree, an evidence check, an independent AI verifier, your project's own tests and a
-> close check, ending with a branch for you to review and merge. The orchestrator also sets
-> each task's risk level, answers the worker's questions, decides what to do after a failed
-> check, checks in on long runs, and splits big tasks into child tasks. After each task, a
-> "librarian" AI saves what it learned as short facts, which later tasks get in their
-> prompts. Crashes, rate limits, sign-in problems and restarts are handled by fixed rules.
+> **Status:** early development. Milestones M1 to M10, everything planned for v1, are built.
+> You can add tasks from the command line, an inbox folder or a mail folder (text, Markdown,
+> PDF and Word files, and emails with their attachments; an input asking for several things
+> becomes one task per request), set up AI tools as runners (with ready-made presets for
+> Claude Code, Codex CLI and Gemini CLI), and have `ai-taskyard run` take each task through
+> preflight, a plan from a lead "orchestrator" AI, an AI worker in its own git worktree, an
+> evidence check, an independent AI verifier, your project's own tests and a close check,
+> ending with a branch for you to review and merge. The orchestrator also sets each task's
+> risk level, answers the worker's questions, decides what to do after a failed check, checks
+> in on long runs, and splits big tasks into child tasks. After each task, a "librarian" AI
+> saves what it learned as short facts, which later tasks get in their prompts. Crashes, rate
+> limits, sign-in problems and restarts are handled by fixed rules. `ai-taskyard status` shows
+> how things stand, and a daily log records each day.
 > Tested on Windows (Python 3.14 and 3.12) and Linux (Ubuntu 24.04 in WSL, Python 3.12).
 > The design is in [SPEC.md](SPEC.md); the build order is in its section 11.
 
@@ -163,10 +165,11 @@ in and opens the folder.
 
 ### Setting up AI tools
 
-Set up your AI tools under `[runners.NAME]` in `config.toml` (replace the `<placeholders>`
-with a real command-line tool and model). The tool must run without anyone at the keyboard,
-already signed in: AI Taskyard never signs in or answers prompts for you. Then check
-everything:
+Set up your AI tools under `[runners.NAME]` in `config.toml`: replace the `<placeholders>`
+with a real command-line tool and model, or copy a ready-made block from [presets/](presets/)
+for Claude Code, Codex CLI or Gemini CLI. Its README says what each lets the AI do, and which
+systems its sandbox works on. The tool must run without anyone at the keyboard, already
+signed in: AI Taskyard never signs in or answers prompts for you. Then check everything:
 
 ```sh
 ai-taskyard doctor
@@ -178,13 +181,15 @@ if the worker and verifier use the same model.
 ### Running tasks
 
 `ai-taskyard run` keeps going until you press Ctrl-C; `run --once` stops when there's nothing
-more to do without you. For each ready task it:
+more to do without you. To have `run` start by itself and keep running, see
+[Running AI Taskyard in the background](docs/running-as-a-service.md). For each ready task it:
 
 1. asks the **orchestrator** AI for a plan: the goal, your "done when" items word for word
    (plus any it adds), the steps, and a risk level. AI Taskyard checks the plan has all of
    that; one that doesn't goes back to the orchestrator once to be fixed;
 2. starts the **worker** AI in a fresh git worktree on branch `ai-taskyard/T-0001`. It commits
-   there and writes a progress note and a report;
+   there and writes a progress note and a report. If its sandbox kept it from committing,
+   AI Taskyard commits the changes it left, with git hooks off, and notes that it did;
 3. runs the **evidence check**: a report, at least one commit, nothing in `forbidden_paths`,
    nothing that looks like a key or password. A change to `high_risk_paths` makes the task high
    risk;
@@ -283,6 +288,37 @@ ai-taskyard cleanup T-0004    # remove its worktree and branch (and any work on 
 
 `stop` works from another terminal while `run` is going: the run notices within a few seconds.
 
+### Seeing how things stand
+
+```sh
+ai-taskyard status            # one screen: what needs you, what's running, today's usage
+ai-taskyard log               # today's daily log (or `log yesterday`, `log 2026-12-03`)
+```
+
+`status` says whether `run` is running and when its watcher last looked, how many tasks are in
+each state, and what needs you, oldest first, with the command that moves each one along
+(anything waiting over 2 days is marked). It lists the AI runs going now, with how long each
+has run and when it last did something, then the health of each intake source, the decisions
+waiting for the orchestrator, and today's AI runs and hours against your daily limits.
+
+While `run` is going, it keeps a **daily log** up to date, `daily/YYYY-MM-DD.md` in your
+workspace, rewritten at most once a minute. It starts with a summary:
+
+- **Needs you:** each task, paused runner or unhealthy source waiting for you, how long it has
+  waited, and what to do next;
+- **Done:** each task, its branch and its check results;
+- **Failed:** each task and why;
+- **Caught early:** problems stopped by preflight, the plan check or the evidence check;
+- **Sources:** each intake source's health and checks;
+- **New facts:** drafts for you to review;
+- **Usage:** AI runs and runtime per task and in total, against your daily limits.
+
+Then come the day's events, in order. The summary is finalised at 23:55; anything later that
+day still goes under the events. If `run` wasn't running at 23:55, it finalises that day the
+next time it starts (up to 7 days back), marked as late. The log is a plain Markdown file, so
+you can sync it, email it or commit it with your own tools. Text that came from a task or an
+email is written so it can't add links or HTML to the log.
+
 ### When something goes wrong
 
 Problems with the AI tool itself are handled the same way every time, without asking an AI:
@@ -329,6 +365,9 @@ Run the tests and the linter:
 pytest
 ruff check . && ruff format --check .
 ```
+
+To add a preset for another AI tool, or another place tasks come from, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## What it will do
 
