@@ -1,0 +1,63 @@
+# Runner preset: Claude Code (the `claude` command).
+#
+# Copy the [runners.*] blocks you want into your config.toml, then point roles at them.
+# Checked against Claude Code's published CLI reference (December 2026). Claude Code wasn't
+# installed on the machine this preset was written on, so run `ai-taskyard doctor` after
+# copying it.
+#
+# The prompt goes on stdin. Claude Code reads it as context for the short instruction at the
+# end of the command, which says to follow it.
+#
+# Permissions (SPEC.md 6.12): file edits are allowed in the working folder only
+# (acceptEdits), and shell commands run in Claude Code's sandbox, which lets them write only
+# inside the working folder. Anything that would need approval is refused, as no one is there to
+# approve it. The sandbox runs on macOS, Linux and WSL2, not on native Windows; with
+# "failIfUnavailable" Claude Code stops at startup rather than run commands unsandboxed. On
+# native Windows, run AI Taskyard in WSL2.
+#
+# A worktree can't be committed to from inside the sandbox, because its commits live in the
+# project's own .git folder. The worker leaves its changes and AI Taskyard commits them.
+#
+# The working folder is a copy of your project, and a worker could plant settings in it. So
+# these runners load only your own user settings (--setting-sources user), never start MCP
+# servers from the folder's .mcp.json (--strict-mcp-config), and switch hooks off.
+#
+# Pick a model by adding "--model", "<model>" before the last item of the command.
+
+[runners.claude]
+type = "command"
+command = [
+    "claude",
+    "--print",
+    "--permission-mode", "acceptEdits",
+    "--setting-sources", "user",
+    "--strict-mcp-config",
+    "--settings", '{"sandbox": {"enabled": true, "autoAllowBashIfSandboxed": true, "allowUnsandboxedCommands": false, "failIfUnavailable": true}, "disableAllHooks": true}',
+    "Follow the instructions in the text above.",
+]
+prompt = "stdin"
+version_command = ["claude", "--version"]
+
+# For the splitter, which only reads text and answers (SPEC.md 6.12): no tools at all.
+[runners.claude-no-tools]
+type = "command"
+command = [
+    "claude",
+    "--print",
+    "--tools", "",
+    "--setting-sources", "user",
+    "--strict-mcp-config",
+    "--settings", '{"disableAllHooks": true}',
+    "Follow the instructions in the text above.",
+]
+prompt = "stdin"
+version_command = ["claude", "--version"]
+
+# Suggested roles if this is your only tool (copy into [roles] and change to taste). The
+# verifier is better on a different provider's tool (SPEC.md 6.8).
+# [roles]
+# orchestrator = "claude"
+# worker = "claude"
+# verifier = "claude"
+# librarian = "claude"
+# splitter = "claude-no-tools"

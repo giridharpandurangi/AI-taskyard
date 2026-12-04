@@ -1,0 +1,44 @@
+# Runner preset: Codex CLI (the `codex` command).
+#
+# Copy the [runners.*] blocks you want into your config.toml, then point roles at them.
+# Checked against codex-cli 0.145.0 and its published docs (December 2026).
+#
+# The prompt goes on stdin (`codex exec -`).
+#
+# Permissions (SPEC.md 6.12): `--sandbox workspace-write` lets Codex edit files and run
+# commands inside the working folder only. `codex exec` never stops to ask for approval.
+# Codex keeps the .git folder read-only in this mode, so a worker can't commit; it leaves its
+# changes and AI Taskyard commits them. Codex's sandbox needs bubblewrap on Linux and is
+# built in on macOS and Windows; see Codex's sandboxing docs.
+#
+# Commands get no network access in this mode. If your tests need it, add
+# "-c", "sandbox_workspace_write.network_access=true" before the final "-" (see Codex's docs).
+#
+# Codex loads a project's own Codex config only for projects you have trusted, and task
+# worktrees aren't trusted, so a worker can't plant settings for the next run.
+#
+# Pick a model by adding "-m", "<model>" before the final "-".
+
+[runners.codex]
+type = "command"
+command = ["codex", "exec", "--sandbox", "workspace-write", "-"]
+prompt = "stdin"
+version_command = ["codex", "--version"]
+
+# For the splitter, which only reads text and answers (SPEC.md 6.12): Codex can't switch its
+# tools off, so it gets a read-only sandbox. The splitter's folder isn't a git repository,
+# hence --skip-git-repo-check (safe here: nothing can be written).
+[runners.codex-no-tools]
+type = "command"
+command = ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "-"]
+prompt = "stdin"
+version_command = ["codex", "--version"]
+
+# Suggested roles if this is your only tool (copy into [roles] and change to taste). The
+# verifier is better on a different provider's tool (SPEC.md 6.8).
+# [roles]
+# orchestrator = "codex"
+# worker = "codex"
+# verifier = "codex"
+# librarian = "codex"
+# splitter = "codex-no-tools"

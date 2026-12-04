@@ -80,7 +80,7 @@ def build_runner(name: str, table: object) -> Runner:
             raise RunnerConfigError(f"{label} output must be text and exit_code a number")
         return FakeRunner(name, default=FakeReply(output=output, exit_code=exit_code))
 
-    command = _string_list(table, "command", label, required=True)
+    command = _string_list(table, "command", label, required=True, command=True)
     prompt = table.get("prompt", "stdin")
     if prompt not in PROMPT_MODES:
         raise RunnerConfigError(f"{label} prompt must be one of {', '.join(PROMPT_MODES)}")
@@ -88,7 +88,7 @@ def build_runner(name: str, table: object) -> Runner:
         name=name,
         command=command,
         prompt=prompt,
-        version_command=_string_list(table, "version_command", label) or None,
+        version_command=_string_list(table, "version_command", label, command=True) or None,
     )
     for key in ("startup_block_patterns", "rate_limit_patterns", "auth_error_patterns"):
         if key in table:
@@ -125,11 +125,20 @@ def _load_roles(raw: dict, tables: dict, setup: RunnerSetup) -> None:
             setup.problems.append(f"[roles] has no runner for {role}")
 
 
-def _string_list(table: dict, key: str, label: str, required: bool = False) -> list[str]:
+def _string_list(
+    table: dict, key: str, label: str, required: bool = False, command: bool = False
+) -> list[str]:
+    """A list of non-empty text. In a command, arguments after the program may be empty, as
+    in `--tools ""`."""
     value = table.get(key)
     if value is None and not required:
         return []
-    if not isinstance(value, list) or not value or not all(isinstance(v, str) and v for v in value):
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(v, str) for v in value)
+        or not all(value if not command else value[:1])
+    ):
         raise RunnerConfigError(f'{label} {key} must be a list of text, like ["tool", "--x"]')
     return value
 

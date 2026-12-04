@@ -1,0 +1,56 @@
+# Runner preset: Gemini CLI (the `gemini` command).
+#
+# Copy the [runners.*] blocks you want into your config.toml, then point roles at them.
+# Checked against Gemini CLI 0.40.1 and its published docs (December 2026).
+#
+# The prompt goes on stdin. Gemini CLI adds the short instruction after -p to it, and -p also
+# makes it run without its interactive screen.
+#
+# Permissions (SPEC.md 6.12): `--sandbox` runs Gemini CLI and every command it starts in a
+# sandbox that can write only inside the working folder. `--approval-mode yolo` then lets it
+# edit and run commands there without asking. The sandbox is built in on macOS and Windows,
+# and needs Docker or Podman on Linux, with your project's tools in the image (see Gemini
+# CLI's sandbox docs). Without a sandbox, use "--approval-mode", "auto_edit" instead: edits
+# only, no commands.
+#
+# Folder trust: when Gemini CLI's folder trust is on, it ignores --approval-mode in a folder
+# you haven't trusted. AI Taskyard never trusts a folder for you (SPEC.md 6.12). To let these
+# runners work, make an empty folder inside the `worktrees` folder of your AI Taskyard
+# workspace, open Gemini CLI there once and choose "Trust parent folder": every task worktree
+# inside `worktrees` then counts as trusted.
+#
+# A worktree can't be committed to from inside the sandbox, because its commits live in the
+# project's own .git folder. The worker leaves its changes and AI Taskyard commits them.
+#
+# Pick a model by adding "-m", "<model>" before "-p".
+
+[runners.gemini]
+type = "command"
+command = [
+    "gemini",
+    "--approval-mode", "yolo",
+    "--sandbox",
+    "-p", "Follow the instructions in the text above.",
+]
+prompt = "stdin"
+version_command = ["gemini", "--version"]
+
+# For the splitter, which only reads text and answers (SPEC.md 6.12): plan mode is read-only.
+[runners.gemini-no-tools]
+type = "command"
+command = [
+    "gemini",
+    "--approval-mode", "plan",
+    "-p", "Follow the instructions in the text above.",
+]
+prompt = "stdin"
+version_command = ["gemini", "--version"]
+
+# Suggested roles if this is your only tool (copy into [roles] and change to taste). The
+# verifier is better on a different provider's tool (SPEC.md 6.8).
+# [roles]
+# orchestrator = "gemini"
+# worker = "gemini"
+# verifier = "gemini"
+# librarian = "gemini"
+# splitter = "gemini-no-tools"

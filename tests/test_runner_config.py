@@ -62,6 +62,11 @@ output = "pretend"
     assert b.default.output == "pretend"
 
 
+def test_an_argument_may_be_empty():
+    runner = build_runner("a", {"type": "command", "command": ["tool", "--tools", ""]})
+    assert runner.spec.command == ["tool", "--tools", ""]
+
+
 def test_default_patterns_kept_when_not_set():
     runner = build_runner("a", {"type": "command", "command": ["tool"]})
     assert runner.spec.rate_limit_patterns  # built-in defaults
@@ -75,6 +80,8 @@ def test_default_patterns_kept_when_not_set():
         ("type = 'command'", "command must be a list of text"),
         ("type = 'command'\ncommand = []", "command must be a list of text"),
         ("type = 'command'\ncommand = 'tool'", "command must be a list of text"),
+        ("type = 'command'\ncommand = ['', '--x']", "command must be a list of text"),
+        ("type = 'command'\ncommand = ['t']\nauth_error_patterns = ['']", "must be a list of"),
         ("type = 'command'\ncommand = ['t']\nprompt = 'pipe'", "prompt must be one of"),
         ("type = 'command'\ncommand = ['t']\nmodel = 'x'", "unknown settings: model"),
         ("type = 'command'\ncommand = ['t']\nrate_limit_patterns = ['(']", "isn't a valid pattern"),
