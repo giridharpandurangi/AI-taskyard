@@ -34,7 +34,7 @@ from ai_taskyard.runners import RunnerSetup
 from ai_taskyard.runners.base import FailureKind, Runner, RunRequest
 from ai_taskyard.store import Store, TaskWork, now
 from ai_taskyard.taskwork import ensure_worktree
-from ai_taskyard.worktrees import TASK_FOLDER
+from ai_taskyard.worktrees import TASK_FOLDER, commit_leftovers, head_commit
 
 # What the worker leaves in `.task/`, copied into the task folder after each run.
 WORKER_FILES = ("progress.md", "report.md", "questions.md")
@@ -148,10 +148,13 @@ def start_worker(store: Store, config: Config, setup: RunnerSetup, task_id: str)
         workdir=work.worktree,
         timeout_s=int(config.limits.worker_run_minutes * 60),
     )
+    head = head_commit(work.worktree) or ""
     started = now()
     handle = runner.start(request)
     store.start_job(task_id, "worker", runner.name)
-    return ActiveRun(task_id, "worker", runner.name, handle, started, work.worktree)
+    run = ActiveRun(task_id, "worker", runner.name, handle, started, work.worktree)
+    run.start_head = head
+    return run
 
 
 @dataclass
@@ -161,6 +164,7 @@ class WorkerOutcome:
     questions: str  # the worker's questions, if it asked any
     log: Path
     failure_kind: str | None = None  # why the run failed, if it did (a FailureKind)
+    committed: str = ""  # what AI Taskyard committed for the worker, if anything
 
 
 def finish_worker(store: Store, run: ActiveRun) -> WorkerOutcome:
@@ -190,4 +194,34 @@ def finish_worker(store: Store, run: ActiveRun) -> WorkerOutcome:
     if not result.ok:
         problem = describe_failure(result, run.stop_detail)
         return WorkerOutcome(False, problem, "", log, result.failure_kind)
-    return WorkerOutcome(True, "", "", log)
+    return WorkerOutcome(True, "", "", log, committed=_commit_for_worker(store, run))
+
+
+def _commit_for_worker(store: Store, run: ActiveRun) -> str:
+    """A worker that finished without committing anything, but changed files, may have had
+    no way to commit (a tool sandboxed to the worktree can't write to the project's git
+    folder). AI Taskyard commits the changes for it. A worker that did commit chose what to
+    keep, so anything else it left is left alone. Returns what happened, for the run log."""
+    if not run.start_head or head_commit(run.workdir) != run.start_head:
+        return ""
+    task = store.get_task(run.task_id)
+    message = (
+        f"{task.id}: {printable(task.title)}\n\n"
+        "Committed by AI Taskyard: the worker left these changes uncommitted."
+    )
+    left = commit_leftovers(run.workdir, message)
+    if left.committed:
+        said = f"AI Taskyard committed {_files(left.files)} the worker left uncommitted"
+    elif left.problem:
+        said = (
+            f"the worker left {_files(left.files)} uncommitted; AI Taskyard couldn't commit: "
+            f"{left.problem}"
+        )
+    else:
+        return ""
+    store.add_note(run.task_id, said)
+    return said
+
+
+def _files(count: int) -> str:
+    return f"{count} file{'s' if count != 1 else ''}"

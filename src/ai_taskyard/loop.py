@@ -496,6 +496,8 @@ class Engine:
             self._worker_asked(task_id, outcome.questions)
         elif outcome.ok:
             failures.succeeded(self._streak(task_id, "worker"))
+            if outcome.committed:
+                self._say(task_id, outcome.committed)
             self._move(task_id, "checking", "the worker finished; checking its work")
         else:
             self._run_failed(

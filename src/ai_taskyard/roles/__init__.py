@@ -31,6 +31,7 @@ class ActiveRun:
     # the run is recorded as instead of "stopped", and why (reads after "the worker").
     stop_reason: str | None = None
     stop_detail: str = ""
+    start_head: str = ""  # the worker's branch when it started, to see if it committed
 
 
 def read_task(store: Store, task_id: str) -> Task:

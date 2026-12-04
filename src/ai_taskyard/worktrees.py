@@ -9,6 +9,7 @@ import contextlib
 import os
 import shutil
 import subprocess
+import tempfile
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -155,6 +156,69 @@ def delete_branch(repo: Path, branch: str) -> None:
     result = git(["branch", "-D", branch], cwd=repo)
     if not result.ok and branch_exists(repo, branch):
         raise WorktreeError(f"couldn't delete branch {branch}: {result.stderr.strip()}")
+
+
+def head_commit(worktree: Path) -> str | None:
+    result = git(["rev-parse", "HEAD"], cwd=worktree)
+    return result.stdout.strip() if result.ok else None
+
+
+MAX_LEFTOVER_FILES = 1000  # more than this left uncommitted is a mess, not work to keep
+FALLBACK_IDENTITY = ("AI Taskyard", "ai-taskyard@localhost")  # if git has no user set up
+
+
+@dataclass
+class Leftovers:
+    """What a worker left uncommitted, and whether AI Taskyard committed it."""
+
+    files: int
+    committed: bool
+    problem: str = ""
+
+
+def commit_leftovers(worktree: Path, message: str) -> Leftovers:
+    """Commit everything git doesn't ignore in a worktree, for a worker that couldn't commit
+    (some tools keep the git folder read-only). The project's git hooks don't run and the commit
+    isn't signed, so nothing a worker planted runs and nothing waits for a passphrase."""
+    safe = ["-c", "core.fsmonitor=false"]
+    status = git([*safe, "status", "--porcelain", "--untracked-files=all"], cwd=worktree)
+    if not status.ok:
+        return Leftovers(0, False, status.stderr.strip() or "git status failed")
+    files = len(status.stdout.splitlines())
+    if not files:
+        return Leftovers(0, False)
+    if files > MAX_LEFTOVER_FILES:
+        return Leftovers(files, False, f"more than {MAX_LEFTOVER_FILES} files, too many to keep")
+    added = git([*safe, "add", "-A"], cwd=worktree)
+    if not added.ok:
+        return Leftovers(files, False, added.stderr.strip() or "git add failed")
+    identity: list[str] = []
+    name, email = FALLBACK_IDENTITY
+    if not git(["config", "user.name"], cwd=worktree).ok:
+        identity += ["-c", f"user.name={name}"]
+    if not git(["config", "user.email"], cwd=worktree).ok:
+        identity += ["-c", f"user.email={email}"]
+    with tempfile.TemporaryDirectory(prefix="ai-taskyard-no-hooks-") as no_hooks:
+        committed = git(
+            [
+                *safe,
+                "-c",
+                f"core.hooksPath={no_hooks}",
+                "-c",
+                "commit.gpgsign=false",
+                *identity,
+                "commit",
+                "--no-verify",
+                "-q",
+                "-m",
+                message,
+            ],
+            cwd=worktree,
+        )
+    if not committed.ok:
+        problem = (committed.stderr or committed.stdout).strip() or "git commit failed"
+        return Leftovers(files, False, problem)
+    return Leftovers(files, True)
 
 
 def prepare_task_folder(worktree: Path) -> Path:

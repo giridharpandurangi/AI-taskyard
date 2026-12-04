@@ -1068,3 +1068,93 @@ def test_an_error_in_the_loop_stops_the_tools_it_started(home, monkeypatch):
         "AI Taskyard hit an error (OSError: the inbox folder went away) while the worker was "
         "running"
     )
+
+
+# --- a worker that can't commit (SPEC.md 6.5) --------------------------------------------------
+
+
+def leaves(files: dict[str, str], commit: tuple[str, ...] = ()):
+    """A worker that changes files and writes its report. It commits only the files named in
+    `commit`, like a tool whose sandbox keeps the git folder read-only when that's empty."""
+
+    def act(request: RunRequest) -> None:
+        for name, text in files.items():
+            path = request.workdir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        if commit:
+            git("add", *commit, cwd=request.workdir)
+            git("commit", "-q", "-m", "Do the task", cwd=request.workdir)
+        (request.workdir / ".task" / "report.md").write_text("Changed it.")
+
+    return FakeReply(output="worked on it", action=act)
+
+
+@pytest.fixture
+def no_git_identity(monkeypatch, tmp_path):
+    """git as on a machine where nobody set user.name or user.email."""
+    empty = tmp_path / "empty-gitconfig"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+def test_what_a_worker_leaves_uncommitted_is_committed_for_it(home, repo, no_git_identity):
+    task_id = add(home, "Fix the greeting")
+    runner_setup, *_ = setup([leaves({"hello.txt": "hello\n", "docs/a.md": "a\n"})], [verdict()])
+    engine = run_engine(home, runner_setup)
+    assert task_state(home, task_id) == "done"
+    branch = f"ai-taskyard/{task_id}"
+    assert git("show", f"{branch}:hello.txt", cwd=repo) == "hello\n"
+    assert git("log", "-1", "--format=%an <%ae>%n%B", branch, cwd=repo).splitlines()[:3] == [
+        "AI Taskyard <ai-taskyard@localhost>",
+        f"{task_id}: Fix the greeting",
+        "",
+    ]
+    assert ".task" not in git("show", "--name-only", "--format=", branch, cwd=repo)
+    said = "AI Taskyard committed 2 files the worker left uncommitted"
+    assert said in [step.text for step in engine.steps]
+    with Store.open(home) as store:
+        assert said in [event.message for event in store.events(task_id)]
+
+
+def test_a_worker_that_commits_chooses_what_to_keep(home, repo):
+    task_id = add(home)
+    worker = leaves({"hello.txt": "hello\n", "scratch.log": "junk\n"}, commit=("hello.txt",))
+    runner_setup, *_ = setup([worker], [verdict()])
+    run_engine(home, runner_setup)
+    assert task_state(home, task_id) == "done"
+    files = git("show", "--name-only", "--format=", f"ai-taskyard/{task_id}", cwd=repo)
+    assert files.split() == ["hello.txt"]
+
+
+def test_git_hooks_dont_run_when_ai_taskyard_commits(home, repo):
+    hook = repo / ".git" / "hooks" / "post-commit"
+    marker = (repo / "hook-ran.txt").as_posix()
+    hook.write_text(f"#!/bin/sh\necho ran > '{marker}'\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    (repo / "check-hook.txt").write_text("x", encoding="utf-8")
+    git("add", "check-hook.txt", cwd=repo)
+    git("commit", "-q", "-m", "the hook runs for an ordinary commit", cwd=repo)
+    assert (repo / "hook-ran.txt").is_file()
+    (repo / "hook-ran.txt").unlink()
+
+    task_id = add(home)
+    runner_setup, *_ = setup([leaves({"hello.txt": "hello\n"})], [verdict()])
+    run_engine(home, runner_setup)
+    assert task_state(home, task_id) == "done"
+    assert not (repo / "hook-ran.txt").exists()
+
+
+def test_too_much_left_behind_isnt_committed(home, monkeypatch):
+    monkeypatch.setattr("ai_taskyard.worktrees.MAX_LEFTOVER_FILES", 1)
+    task_id = add(home)
+    runner_setup, *_ = setup([leaves({"a.txt": "a", "b.txt": "b"}), nothing_done()], [])
+    run_engine(home, runner_setup)
+    assert "no commits on the task branch" in check_detail(home, task_id, "evidence")
+    with Store.open(home) as store:
+        notes = [event.message for event in store.events(task_id) if event.kind == "note"]
+    assert (
+        "the worker left 2 files uncommitted; AI Taskyard couldn't commit: more than 1 files, "
+        "too many to keep"
+    ) in notes
