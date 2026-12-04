@@ -90,9 +90,13 @@ def test_needs_you_comes_first_oldest_first_old_ones_highlighted(store):
     text = render(store, None, TODAY)
     lines = section(text, "Needs you").splitlines()
     assert lines[0].startswith(f"- {old} Old question: needs_you, **waiting 3 days, over 2 days**")
-    assert f"`ai-taskyard show {old}, fix what it needs, then retry {old}`" in lines[0]
+    assert lines[0].endswith(
+        f"Next: `ai-taskyard show {old}`, fix what it needs, then `ai-taskyard retry {old}`"
+    )
     assert lines[1].startswith(f"- {signoff} Risky change: awaiting_signoff, waiting under 1 min")
-    assert f"`ai-taskyard signoff {signoff} or send-back {signoff} --notes ...`" in lines[1]
+    assert lines[1].endswith(
+        f"Next: `ai-taskyard signoff {signoff}` or `ai-taskyard send-back {signoff} --notes ...`"
+    )
     assert lines[2].startswith("- standard: paused runner, waiting under 1 min.")
     assert lines[2].endswith(
         "Why: showed a sign-in prompt. Next: fix it, then retry the tasks that wait for it."
@@ -207,6 +211,11 @@ def test_text_from_outside_shows_as_text_in_a_markdown_viewer(store):
     assert "<img" not in text and "<b>" not in text and "[click]" not in text
     assert "&lt;img src=x onerror=alert(1)&gt; &#91;click&#93;(http://example.com)" in text
     assert inert("a\n# heading\n- item") == "a # heading - item"  # never starts a line
+    # Inside code a viewer would show "&lt;" as written, not as "<": no code then.
+    assert inert("run `test_<name>.py`") == "run &#96;test_&lt;name&gt;.py&#96;"
+    assert inert("run `make test` first") == "run `make test` first"  # nothing to escape
+    assert inert("a `stray backtick") == "a &#96;stray backtick"  # would pair with ours
+    assert inert("``a` b``") == "&#96;&#96;a&#96; b&#96;&#96;"
     assert task in text
 
 

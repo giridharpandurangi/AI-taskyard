@@ -7,6 +7,7 @@ when its watcher last looked at the running jobs, and when each job last showed 
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -27,13 +28,23 @@ RUN_STARTED = "run_started"
 RUN_STOPPED = "run_stopped"
 WATCHER_RAN = "watcher_ran"
 
-# What you can do about a task waiting for you, by state.
+# What you can do about a task waiting for you, by state. Each `...` is an ai-taskyard command.
 YOUR_MOVE = {
-    "awaiting_approval": "approve {id} or reject {id}",
-    "awaiting_signoff": "signoff {id} or send-back {id} --notes ...",
-    "needs_you": "show {id}, fix what it needs, then retry {id}",
+    "awaiting_approval": "`approve {id}` or `reject {id}`",
+    "awaiting_signoff": "`signoff {id}` or `send-back {id} --notes ...`",
+    "needs_you": "`show {id}`, fix what it needs, then `retry {id}`",
 }
-ANSWER_MOVE = 'show {id}, then answer {id} --text "..."'
+ANSWER_MOVE = '`show {id}`, then `answer {id} --text "..."`'
+
+
+def plain_move(move: str, task_id: str) -> str:
+    """A move for the terminal: ai-taskyard approve T-0002 or reject T-0002."""
+    return "ai-taskyard " + move.format(id=task_id).replace("`", "")
+
+
+def markdown_move(move: str, task_id: str) -> str:
+    """A move for Markdown, each command whole: `ai-taskyard approve T-0002` or ..."""
+    return re.sub(r"`([^`]+)`", r"`ai-taskyard \1`", move.format(id=task_id))
 
 
 @dataclass
@@ -45,7 +56,8 @@ class Waiting:
     since: datetime
     title: str  # the task's title; empty for runners and sources
     why: str
-    move: str  # what you can do, as an `ai-taskyard` command where there is one
+    move: str  # what you can do, with the `ai-taskyard` command where there is one
+    move_markdown: str = ""  # the same with each command in `backticks`, for the daily log
 
     def waited_s(self, at: datetime) -> float:
         return max(0.0, (at - self.since).total_seconds())
@@ -67,8 +79,17 @@ def waiting_for_you(store: Store, at: datetime | None = None) -> list[Waiting]:
             if state == "needs_you" and open_questions(store, row.id):
                 how = ANSWER_MOVE
                 why = why or "the worker asked a question"
-            command = "ai-taskyard " + how.format(id=row.id)
-            items.append(Waiting(row.id, state, since, row.title, _short(why), command))
+            items.append(
+                Waiting(
+                    row.id,
+                    state,
+                    since,
+                    row.title,
+                    _short(why),
+                    plain_move(how, row.id),
+                    markdown_move(how, row.id),
+                )
+            )
     for runner in store.paused_runners().values():
         items.append(
             Waiting(

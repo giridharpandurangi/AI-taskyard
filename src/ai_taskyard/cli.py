@@ -42,7 +42,7 @@ from ai_taskyard.redact import printable
 from ai_taskyard.roles.worker import add_note, answer_questions, open_questions
 from ai_taskyard.runlock import RunLock
 from ai_taskyard.runners import RunnerConfigError, load_runner_setup
-from ai_taskyard.status import ANSWER_MOVE, YOUR_MOVE, status_lines
+from ai_taskyard.status import ANSWER_MOVE, YOUR_MOVE, plain_move, status_lines
 from ai_taskyard.store import InvalidMove, Store, TaskNotFound, TaskRow, WorkspaceError, now
 from ai_taskyard.taskwork import cleanup
 from ai_taskyard.worktrees import WorktreeError
@@ -241,10 +241,10 @@ def _print_summary(store: Store) -> None:
     if waiting:
         print("Waiting for you:")
         for row in waiting:
-            move = YOUR_MOVE[row.state].format(id=row.id)
+            move = YOUR_MOVE[row.state]
             if row.state == "needs_you" and open_questions(store, row.id):
-                move = ANSWER_MOVE.format(id=row.id)
-            print(f"  {row.id}  {row.state:<17}  ai-taskyard {move}")
+                move = ANSWER_MOVE
+            print(f"  {row.id}  {row.state:<17}  {plain_move(move, row.id)}")
     _print_paused(store)
     _print_sources(store)
     _print_splits(store)

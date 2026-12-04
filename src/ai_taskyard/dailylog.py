@@ -10,11 +10,13 @@ Everything comes from state.db, so a lost or edited file can be written again, a
 `ai-taskyard log` shows today's log even when `run` isn't running.
 
 Text that came from outside (task titles, email subjects, error messages) is made inert, so a
-Markdown viewer shows it as text and never as a link, an image or HTML.
+Markdown viewer shows it as text: never as HTML, an image, or a link whose words hide where it
+goes. (A viewer may still make a bare web address clickable; it shows the address as written.)
 """
 
 from __future__ import annotations
 
+import re
 import time as clock_time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -184,7 +186,7 @@ def _needs_you(d: _Day) -> list[str]:
         line = f"- {name}: {item.kind}, {waited}."
         if item.why:
             line += f" Why: {inert(item.why)}."
-        move = f"`{item.move}`" if item.move.startswith("ai-taskyard ") else f"{item.move}."
+        move = item.move_markdown or f"{item.move}."
         lines.append(line + f" Next: {move}")
     return lines
 
@@ -331,17 +333,23 @@ def _sort_key(stamp: str) -> datetime:
 
 def inert(text: str) -> str:
     """Text from outside, on one line, that a Markdown viewer shows as plain text: no HTML,
-    links or images. `<`, `>`, `[` and `]` become character references, which viewers show as
-    the characters themselves."""
+    images or links. `<`, `>`, `[` and `]` become character references, which viewers show as
+    the characters themselves. Inside `code` they would show as written, so backticks are kept
+    only where they can't matter: in text with nothing else to escape, whose backticks pair up
+    on their own."""
     one_line = " ".join(text.split())
     if len(one_line) > LONGEST_TEXT:
         one_line = one_line[:LONGEST_TEXT].rstrip() + " ..."
-    return (
+    escaped = (
         one_line.replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace("[", "&#91;")
         .replace("]", "&#93;")
     )
+    runs = re.findall(r"`+", one_line)
+    if escaped != one_line or len(runs) % 2 or any(run != "`" for run in runs):
+        escaped = escaped.replace("`", "&#96;")
+    return escaped
 
 
 def _runs(count: int) -> str:

@@ -317,7 +317,7 @@ Then come the day's events, in order. The summary is finalised at 23:55; anythin
 day still goes under the events. If `run` wasn't running at 23:55, it finalises that day the
 next time it starts (up to 7 days back), marked as late. The log is a plain Markdown file, so
 you can sync it, email it or commit it with your own tools. Text that came from a task or an
-email is written so it can't add links or HTML to the log.
+email is written so it can't add HTML, images or links whose words hide where they go.
 
 ### When something goes wrong
 
