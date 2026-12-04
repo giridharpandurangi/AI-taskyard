@@ -2,7 +2,7 @@
 
 |            |                                                                       |
 |------------|-----------------------------------------------------------------------|
-| Status     | **v0.6, approved by the owner on 4 December 2026.** v0.6 describes the email adapter as built: a read-only folder, a `[project]` tag in the subject, and the mail server's sender check, which holds an email that failed it for your approval (6.1); the example config gains `import_existing` and an optional `port` for email (9.3). v0.5 reads Word files with the standard library instead of python-docx, and for an untrusted source runs the splitter only after you approve the input (4, 6.1, 8). v0.4 added two optional project settings to the example config (9.3): `test_timeout_minutes` and `failed_test_patterns`. v0.3 renamed the project to AI Taskyard (working name: agent-kit). Changes need the owner's approval. |
+| Status     | **v0.7, approved by the owner on 4 December 2026.** v0.7: when a worker finishes with changes it didn't commit (a sandbox that keeps the AI tool inside the worktree can also keep it out of the git folder), AI Taskyard commits them on the task branch, with git hooks off (6.5, 6.8). v0.6 describes the email adapter as built: a read-only folder, a `[project]` tag in the subject, and the mail server's sender check, which holds an email that failed it for your approval (6.1); the example config gains `import_existing` and an optional `port` for email (9.3). v0.5 reads Word files with the standard library instead of python-docx, and for an untrusted source runs the splitter only after you approve the input (4, 6.1, 8). v0.4 added two optional project settings to the example config (9.3): `test_timeout_minutes` and `failed_test_patterns`. v0.3 renamed the project to AI Taskyard (working name: agent-kit). Changes need the owner's approval. |
 | Date       | 4 December 2026                                                       |
 | License    | MIT                                                                   |
 | Visual     | `docs/flow.html` shows this whole spec as one diagram.                |
@@ -286,7 +286,10 @@ incomplete plan starts nothing: it goes back to the orchestrator once to be fixe
   AI Taskyard copies them into the task folder. This works even when the AI tool is only allowed to
   touch its working directory.
 - It may use its own tool's sub-agents. AI Taskyard does not manage those.
-- It commits to the task branch inside its worktree. It never pushes.
+- It commits to the task branch inside its worktree. It never pushes. If it finishes without a
+  commit of its own but has changed files (an AI tool sandboxed to the worktree may be unable
+  to write to the git folder), AI Taskyard commits them on the task branch for it, with git
+  hooks off, and notes that it did.
 
 **Startup check:** within 2 minutes (default) of starting, the worker must print output or change
 a file. If the tool shows a sign-in, trust or permission prompt (spotted using text patterns from
@@ -363,7 +366,8 @@ When a worker finishes, five checks run in order. Any fail goes to failure handl
 
 **1. Evidence check (plain code).** Cheap checks before spending a verifier run:
 - `report.md` exists and isn't empty;
-- there is at least one commit on the task branch, and the diff isn't empty;
+- there is at least one commit on the task branch (the worker's own, or AI Taskyard's for
+  changes the worker left, 6.5), and the diff isn't empty;
 - no changed file is in the project's `forbidden_paths` (for example CI secrets or lock files you
   don't want touched);
 - no added file contains anything that looks like a key, token or password;
