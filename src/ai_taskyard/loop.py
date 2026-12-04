@@ -143,6 +143,10 @@ _STATES_FOR = {
 }
 
 
+class StopSignal(KeyboardInterrupt):
+    """The system asked `run` to stop (SIGTERM, as a service manager sends): stop like Ctrl-C."""
+
+
 @dataclass
 class Step:
     """Something that happened, for the person watching `run`. `task_id` is empty for news
@@ -1573,6 +1577,8 @@ def _answer_hint(task_id: str) -> str:
 
 
 def _why_stopped(exc: BaseException) -> str:
+    if isinstance(exc, StopSignal):
+        return "AI Taskyard was asked to stop (a stop signal)"
     if isinstance(exc, KeyboardInterrupt):
         return "AI Taskyard was stopped (Ctrl-C)"
     return f"AI Taskyard hit an error ({type(exc).__name__}: {exc})"

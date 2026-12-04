@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import signal
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -34,7 +35,7 @@ from ai_taskyard.knowledge import (
     hidden_because,
 )
 from ai_taskyard.learning import LEARNING_STEPS
-from ai_taskyard.loop import Engine, Step
+from ai_taskyard.loop import Engine, Step, StopSignal
 from ai_taskyard.models import FINAL_STATES, RISK_LEVELS, STATES
 from ai_taskyard.preflight import TASK_ROLES
 from ai_taskyard.redact import printable
@@ -130,7 +131,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         lock = RunLock(workspace)
         if not lock.acquire():
             raise CommandError("another `ai-taskyard run` is already working on this workspace")
-        with lock:
+        with lock, _stop_on_sigterm():
             engine = Engine(store, config, on_step=_print_step)
             if not config.folder.enabled:
                 print("The folder inbox is switched off in config.toml ([intake.folder] enabled).")
@@ -142,6 +143,26 @@ def cmd_run(args: argparse.Namespace) -> int:
                 engine.run_forever()
                 print("Stopped.")
     return 0
+
+
+@contextlib.contextmanager
+def _stop_on_sigterm():
+    """While `run` runs, SIGTERM (how systemd and launchd stop a service) stops it the way
+    Ctrl-C does: the AI tools it started are stopped too, and their tasks put back."""
+
+    def stop(signum, frame):
+        raise StopSignal
+
+    try:
+        previous = signal.signal(signal.SIGTERM, stop)
+    except ValueError:  # not the main thread: leave signals alone
+        previous = stop = None
+    try:
+        yield
+    finally:
+        if stop is not None:
+            # None means a handler set outside Python, which Python can't put back.
+            signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
 
 
 def cmd_status(args: argparse.Namespace) -> int:

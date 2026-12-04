@@ -1,6 +1,9 @@
 """The run loop end to end, with fake runners standing in for the AI tools."""
 
 import json
+import os
+import signal
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -8,14 +11,16 @@ from pathlib import Path
 
 import pytest
 
+from ai_taskyard.cli import _stop_on_sigterm
 from ai_taskyard.config import load_config
 from ai_taskyard.failures import NOT_AN_ATTEMPT
 from ai_taskyard.intake.cli_input import add_from_cli
-from ai_taskyard.loop import Engine, free_slots, next_in_queue
+from ai_taskyard.loop import Engine, StopSignal, free_slots, next_in_queue
 from ai_taskyard.runlock import RunLock
 from ai_taskyard.runners import RunnerSetup
 from ai_taskyard.runners.base import REQUIRED_ROLES, CheckResult, RunRequest
 from ai_taskyard.runners.fake import FakeClock, FakeReply, FakeRunner
+from ai_taskyard.status import RUN_STOPPED
 from ai_taskyard.store import Store
 from ai_taskyard.worktrees import branch_commit, branch_exists
 from gitrepo import TEST_IDENTITY, git, make_repo
@@ -689,6 +694,55 @@ def test_ctrl_c_stops_workers_and_says_how_to_go_on(home):
     log = worker_log(home, task_id).read_text()
     assert "failure: interrupted" in log
     assert "stopped by AI Taskyard: the worker was cut short: AI Taskyard was stopped" in log
+
+
+def test_a_stop_signal_stops_workers_like_ctrl_c(home):
+    task_id = add(home)
+    runner_setup, *_ = hanging_worker()
+    with Store.open(home) as store:
+        engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
+
+        def stop(seconds):
+            if task_id in engine.jobs:
+                raise StopSignal
+            time.sleep(0.002)
+
+        engine.run_forever(sleep=stop)
+    assert task_state(home, task_id) == "queued"
+    assert last_reason(home, task_id).startswith(
+        "AI Taskyard was asked to stop (a stop signal) while the worker was running"
+    )
+
+
+def test_sigterm_raises_a_stop_signal_only_while_run_runs():
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(StopSignal), _stop_on_sigterm():
+        signal.raise_signal(signal.SIGTERM)
+        time.sleep(1)  # the handler runs between Python instructions
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGTERM to send to a process")
+def test_run_stops_cleanly_on_sigterm(home):
+    process = subprocess.Popen(
+        [sys.executable, "-m", "ai_taskyard", "--workspace", str(home), "run"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    started = []
+    for line in process.stdout:  # ends early if `run` exits instead of starting
+        started.append(line)
+        if "Press Ctrl-C to stop" in line:
+            break
+    assert "Press Ctrl-C to stop" in started[-1], started
+    time.sleep(1)
+    process.send_signal(signal.SIGTERM)
+    out, _ = process.communicate(timeout=60)
+    assert process.returncode == 0
+    assert out.rstrip().endswith("Stopped.")
+    with Store.open(home) as store:
+        assert store.meta(RUN_STOPPED)
 
 
 def test_a_restart_finds_what_a_crash_interrupted(home):
