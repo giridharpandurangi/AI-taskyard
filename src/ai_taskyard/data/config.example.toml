@@ -54,14 +54,16 @@ enabled = true
 trusted = true
 import_existing = false
 
-[intake.email]                   # optional adapter, later milestone
+[intake.email]                   # one mail folder, read-only, over TLS
 enabled = false
-trusted = false
+trusted = false                  # email tasks wait for your approval
+import_existing = false
 host = "imap.example.com"
-username_env = "AI_TASKYARD_IMAP_USER"
-password_env = "AI_TASKYARD_IMAP_PASSWORD"
+port = 993
+username_env = "AI_TASKYARD_IMAP_USER"       # names of environment variables: the login
+password_env = "AI_TASKYARD_IMAP_PASSWORD"   # itself never goes in this file
 folder = "agent-tasks"
-allow_senders = ["you@example.com"]
+allow_senders = ["you@example.com"]          # emails from anyone else are skipped
 
 [limits]
 max_workers = 2

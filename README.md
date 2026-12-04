@@ -6,9 +6,10 @@ worker agents do them in isolated git worktrees, and an independent verifier che
 the result before anything counts as done. What was learned is saved for next time,
 and a daily log records what happened.
 
-> **Status:** early development. Milestones M1 to M8 are built: you can add tasks from the
-> command line or an inbox folder (text, Markdown, PDF and Word files; a file asking for
-> several things becomes one task per request), set up AI tools as runners, and have
+> **Status:** early development. Milestones M1 to M9 are built: you can add tasks from the
+> command line, an inbox folder or a mail folder (text, Markdown, PDF and Word files, and
+> emails with their attachments; an input asking for several things becomes one task per
+> request), set up AI tools as runners, and have
 > `ai-taskyard run` take each task through preflight, a plan from a lead "orchestrator" AI, an AI worker in its own
 > git worktree, an evidence check, an independent AI verifier, your project's own tests and a
 > close check, ending with a branch for you to review and merge. The orchestrator also sets
@@ -101,6 +102,64 @@ with `init` has its inbox switched on from the start.
 folder is missing, say, or a file can't be moved out of it) the source is unhealthy: `doctor`
 and the end of `run --once` say so, and it is checked less often, every 20 s, 40 s and so on
 up to 30 minutes, until it works again.
+
+### Taking tasks from email
+
+AI Taskyard can read one mail folder in any mailbox that offers IMAP. Switch it on in
+`config.toml`:
+
+```toml
+[intake.email]
+enabled = true
+host = "imap.example.com"            # your provider's IMAP server
+folder = "agent-tasks"               # the one mail folder AI Taskyard reads
+allow_senders = ["you@example.com"]  # only emails from these addresses are taken
+```
+
+The login stays out of `config.toml`: put the mailbox's user name and password in the
+environment variables `AI_TASKYARD_IMAP_USER` and `AI_TASKYARD_IMAP_PASSWORD` (or other names,
+set with `username_env` and `password_env`). Use an app password if your provider offers them;
+signing in through a browser (OAuth) isn't supported. Then run `ai-taskyard doctor`, which logs
+in and opens the folder.
+
+- `ai-taskyard run` checks the folder every 5 minutes over an encrypted connection (TLS, port
+  993 unless you set `port`), and the server's certificate must check out. The folder is
+  opened read-only: AI Taskyard never changes, moves or marks your email, and remembers
+  which emails it has taken.
+- Emails from senders not in `allow_senders` are skipped, and you're told; only their sender
+  and subject are downloaded. Emails over 25 MB are skipped too.
+- The subject becomes the title. Start it with a project's name in brackets, like
+  `[shop] Fix the login page`, to pick the project (`Re:` and `Fwd:` are dropped).
+  `project:` front matter at the top of the email also works, and with only one project in
+  `config.toml` nothing is needed.
+- The task's text is the email's body (its HTML turned into text, if it has no plain text),
+  then each attachment the inbox could read (text, Markdown, PDF, Word) and each forwarded
+  email. The email itself is kept in the task's `source/` folder as an `.eml` file.
+- Email is not trusted: each task waits for your approval, and no AI reads it, the splitter
+  included, before you approve it. An email asking for several things is split like any input.
+- **Anyone can fake a From address.** So each email task gets a note with your mail server's
+  own check of the sender (the DMARC, DKIM and SPF results in its Authentication-Results
+  header). Look at it in `ai-taskyard show` before you approve. If the check failed, the reason
+  the task waits says so. If you set `trusted = true`, an email without a DMARC pass still
+  waits for you.
+- The first time email is switched on, what's already in the folder is skipped (it stays
+  there); `import_existing = true` takes it in instead. At most 20 emails are taken per check,
+  and the rest straight after. A login that's refused, a server that can't be reached or a
+  missing folder counts as a failed check (see Health above).
+
+**Trying it with a real mailbox** (the automated tests use a fake mail server):
+
+1. In your mailbox, make a folder (or label) called `agent-tasks`, and an app password for
+   IMAP if your provider uses them.
+2. Add the `[intake.email]` section above with your provider's IMAP host and your own address
+   in `allow_senders`, and set the two environment variables.
+3. Run `ai-taskyard doctor`. Its Intake section should say "logged in to ...; folder
+   'agent-tasks' opened read-only".
+4. Run `ai-taskyard run --once`. The first time, what's already in the folder is skipped.
+5. Send yourself an email titled `[your-project] Try AI Taskyard`, move it into `agent-tasks`,
+   and run `ai-taskyard run --once` again. It becomes a task waiting for your approval;
+   `ai-taskyard show` lists the sender check.
+6. In your mail app, the email is still where you put it, and still unread.
 
 ### Setting up AI tools
 
