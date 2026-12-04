@@ -33,7 +33,7 @@ from ai_taskyard.store import Store
 
 MAX_TITLE = 80
 UNHEALTHY_AFTER = 3  # failed checks in a row (SPEC.md section 12)
-SOURCE_LABELS = {"folder": "the inbox folder"}  # each adapter's name, for people
+SOURCE_LABELS = {"folder": "the inbox folder", "email": "the mailbox"}  # for people
 
 
 def source_label(adapter: str) -> str:
@@ -53,10 +53,17 @@ class IncomingItem:
     file: Path | None = None  # the original input, if it is a file
     file_name: str = ""  # its original name, if the adapter renamed it
     typed_text: str = ""  # input typed on the command line
+    # The input's text, if the adapter has read it itself (an email: its body and attachments).
+    # The original stays in `file`.
+    text: str | None = None
     title: str | None = None  # set by the adapter if it knows it (e.g. typed on the CLI)
     project: str | None = None
     risk: str | None = None
     notes: list[str] = field(default_factory=list)
+    # Why this input needs your approval even though its source is trusted (an email whose
+    # sender the mail server couldn't confirm).
+    untrusted_because: str = ""
+    project_hint: str = "set `project:` in the file's front matter"  # when none is given
 
     @property
     def name(self) -> str:
@@ -72,6 +79,8 @@ class Adapter(Protocol):
     check_every_s: float
     skip_hint: str  # where skipped inputs are, and how to take one in after all
     problems: list[str]  # set by poll(): inputs it couldn't take this time (tried again later)
+    news: list[str]  # set by poll(): what you should hear about the source (skipped inputs)
+    more_waiting: bool  # set by poll(): it stopped early, so check again soon
 
     def skip_existing(self) -> list[str]:
         """First connection: mark what's in the source now as seen. Returns what was skipped."""
@@ -121,18 +130,24 @@ class Intake:
             if not force and self.clock() < self.due.get(adapter.name, 0.0):
                 continue
             items, failed_in_row = self._check_source(adapter, settings, report)
-            self.due[adapter.name] = self.clock() + check_wait(adapter.check_every_s, failed_in_row)
+            wait = check_wait(adapter.check_every_s, failed_in_row)
+            if adapter.more_waiting and not failed_in_row:
+                wait = 0.0
+            self.due[adapter.name] = self.clock() + wait
             for item in items:
                 self._take(item, report)
         return report
 
     def _sources(self) -> list[tuple[Adapter, SourceSettings]]:
+        from ai_taskyard.intake.email_imap import EmailAdapter
         from ai_taskyard.intake.folder import FolderAdapter
 
         sources: list[tuple[Adapter, SourceSettings]] = []
         if self.config.folder.enabled:
             folder = FolderAdapter(self.store, self.config, settle_seconds=self.settle_seconds)
             sources.append((folder, self.config.folder))
+        if self.config.email.enabled:
+            sources.append((EmailAdapter(self.store, self.config), self.config.email))
         return sources
 
     def _check_source(
@@ -149,6 +164,7 @@ class Intake:
             problem = "; ".join(adapter.problems)
         except OSError as exc:
             problem = str(exc) or type(exc).__name__
+        report.news.extend(adapter.news)  # even if the check failed part-way
         was = self.store.source_health().get(adapter.name)
         health = self.store.record_source_check(
             adapter.name, problem, unhealthy_after=UNHEALTHY_AFTER
@@ -205,8 +221,9 @@ class _Content:
 def accept(store: Store, config: Config, item: IncomingItem) -> list[Task]:
     """Turn one incoming item into tasks and give each its first state.
 
-    Trusted sources go to `queued`. Untrusted sources, and inputs with a problem you need to
-    see (unreadable file, no project), go to `awaiting_approval` with the reason recorded.
+    Trusted sources go to `queued`. Untrusted sources (or inputs the adapter doesn't trust,
+    like an email whose sender wasn't confirmed), and inputs with a problem you need to see
+    (unreadable file, no project), go to `awaiting_approval` with the reason recorded.
     An input that may ask for several things also joins the splitter's queue; the splitter
     looks at it once the task is queued (for an untrusted source: once you approve it).
     """
@@ -220,13 +237,14 @@ def accept(store: Store, config: Config, item: IncomingItem) -> list[Task]:
     if not project and len(config.projects) == 1:
         project = next(iter(config.projects))
     if not project:
-        problems.append("no project given: set `project:` in the file's front matter")
+        problems.append(f"no project given: {item.project_hint}")
     elif project not in config.projects:
         problems.append(f"project {project!r} is not in config.toml")
     notes += problems
 
+    trusted = item.trusted and not item.untrusted_because
     risk = item.risk or _choice(content.meta, "risk", RISK_LEVELS, notes)
-    if not item.trusted and risk in (None, "low"):
+    if not trusted and risk in (None, "low"):
         risk = "normal"  # tasks from untrusted sources are never low risk (SPEC.md 6.2)
     priority = _choice(content.meta, "priority", PRIORITIES, notes) or "normal"
 
@@ -237,7 +255,7 @@ def accept(store: Store, config: Config, item: IncomingItem) -> list[Task]:
         project=project,
         source=item.adapter,
         source_id=item.source_id,
-        trust="trusted" if item.trusted else "needs-approval",
+        trust="trusted" if trusted else "needs-approval",
         risk=risk,
         priority=priority,
         what=content.what,
@@ -253,10 +271,12 @@ def accept(store: Store, config: Config, item: IncomingItem) -> list[Task]:
 
     if problems:
         store.set_state(task.id, "awaiting_approval", "needs a look: " + "; ".join(problems))
-    elif item.trusted:
+    elif trusted:
         store.set_state(task.id, "queued", f"{item.adapter} is a trusted source")
     else:
-        store.set_state(task.id, "awaiting_approval", f"{item.adapter} is not a trusted source")
+        why = [] if item.trusted else [f"{item.adapter} is not a trusted source"]
+        why += [item.untrusted_because] if item.untrusted_because else []
+        store.set_state(task.id, "awaiting_approval", "; ".join(why))
     return [task]
 
 
@@ -264,7 +284,9 @@ def _read(item: IncomingItem) -> _Content:
     notes: list[str] = []
     meta: dict = {}
     readable, unreadable_why = True, ""
-    if item.file is not None:
+    if item.text is not None:
+        text = item.text
+    elif item.file is not None:
         result = read_file(item.file)
         readable = result.readable
         if not readable:
@@ -285,8 +307,13 @@ def _read(item: IncomingItem) -> _Content:
 
     sections = split_sections(body)
     has_sections = "what" in sections or "done when" in sections
-    # Without a `## What` heading, the text before the first heading is the description.
-    what = (sections.get("what") or sections.get("", "")) if has_sections else body.strip()
+    if has_sections:
+        # Without a `## What` heading, the text before the first heading is the description.
+        # Other sections (steps, notes, attachments) are kept at the end of it.
+        what = sections.get("what") or sections.get("", "")
+        what = "\n\n".join(filter(None, [what, _other_sections(body)]))
+    else:
+        what = body.strip()
     done_when = sections.get("done when", "")
 
     title = item.title or _text_field(meta, "title") or _title_from_text(body)
@@ -298,6 +325,18 @@ def _read(item: IncomingItem) -> _Content:
     task_file = has_sections or bool(_text_field(meta, "title"))
     may_split = readable and bool(body.strip()) and not task_file
     return _Content(title, what, done_when, meta, readable, unreadable_why, notes, may_split)
+
+
+def _other_sections(body: str) -> str:
+    """The `## ` sections of a task file other than What and Done when, headings and all."""
+    kept: list[str] = []
+    keep = False
+    for line in body.splitlines():
+        if line.startswith("## "):
+            keep = line[3:].strip().lower() not in ("what", "done when")
+        if keep:
+            kept.append(line)
+    return "\n".join(kept).strip()
 
 
 def _title_from_text(text: str) -> str:

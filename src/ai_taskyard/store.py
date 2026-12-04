@@ -20,7 +20,7 @@ from ai_taskyard.models import (
 )
 from ai_taskyard.redact import printable
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # Folders inside the workspace (SPEC.md 9.2).
 WORKSPACE_DIRS = ("inbox", "inbox/processed", "tasks", "worktrees", "knowledge", "daily")
@@ -224,6 +224,14 @@ _MIGRATIONS: dict[int, list[str]] = {
             outcome  TEXT NOT NULL DEFAULT ''
         )""",
         "CREATE INDEX IF NOT EXISTS splits_step ON splits(step)",
+    ],
+    9: [
+        # Where an intake adapter got to in its source, so it never takes an input twice. The
+        # email adapter keeps the mail folder's UIDVALIDITY and the last UID it looked at.
+        """CREATE TABLE IF NOT EXISTS source_positions (
+            adapter  TEXT PRIMARY KEY,
+            position TEXT NOT NULL DEFAULT ''
+        )""",
     ],
 }
 
@@ -619,6 +627,21 @@ class Store:
                 (stamp.date().isoformat(), adapter, 1 - failed_now, failed_now),
             )
         return self.source_health()[adapter]
+
+    def source_position(self, adapter: str) -> str:
+        """Where an adapter got to in its source; empty if it hasn't recorded anything."""
+        row = self._db.execute(
+            "SELECT position FROM source_positions WHERE adapter = ?", (adapter,)
+        ).fetchone()
+        return row[0] if row else ""
+
+    def set_source_position(self, adapter: str, position: str) -> None:
+        with self._transaction():
+            self._db.execute(
+                "INSERT INTO source_positions (adapter, position) VALUES (?, ?)"
+                " ON CONFLICT (adapter) DO UPDATE SET position = excluded.position",
+                (adapter, position),
+            )
 
     def source_checks_on(self, day: date) -> dict[str, tuple[int, int]]:
         """Checks of each source on one day: (ok, failed)."""

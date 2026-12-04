@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ai_taskyard.config import Config, ConfigError, load_config
+from ai_taskyard.intake.email_imap import ADAPTER as EMAIL
+from ai_taskyard.intake.email_imap import MailError, check_mailbox
 from ai_taskyard.intake.folder import ADAPTER as FOLDER
 from ai_taskyard.intake.read import READERS, missing_add_ons
 from ai_taskyard.runners import RunnerSetup, load_runner_setup
@@ -183,12 +185,29 @@ def _check_intake(workspace: Path, config: Config, health: dict[str, SourceHealt
     for kind, how in missing.items():
         section.warn(f"{kind} files can't be read until you add the add-on: {how}")
 
-    email = config.raw.get("intake", {}).get("email", {})
-    if isinstance(email, dict) and email.get("enabled") is True:
-        section.warn("email: switched on, but email intake comes in a later milestone (M9)")
-    else:
-        section.ok("email: switched off")
+    _check_email(section, config, health)
     return section
+
+
+def _check_email(section: Section, config: Config, health: dict[str, SourceHealth]) -> None:
+    email = config.email
+    if not email.enabled:
+        section.ok("email: switched off")
+        return
+    try:
+        found = check_mailbox(email)
+    except MailError as exc:
+        section.fail(f"email: {exc}")
+    else:
+        trust = "trusted" if email.trusted else "needs your approval"
+        senders = ", ".join(email.allow_senders)
+        section.ok(f"email: {found}; {trust}; taken only from {senders}")
+    if email.trusted:
+        section.warn(
+            "email is trusted, so its tasks don't wait for your approval, though anyone can fake "
+            "a From address. Emails whose sender the mail server didn't confirm still wait."
+        )
+    _source_health(section, "email", health.get(EMAIL))
 
 
 def _source_health(section: Section, label: str, health: SourceHealth | None) -> None:

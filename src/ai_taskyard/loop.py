@@ -63,7 +63,7 @@ from ai_taskyard.decisions import (
     Group,
 )
 from ai_taskyard.failures import BACK_TO_WORKER_ON_FIRST_FAIL, NOT_AN_ATTEMPT, Streak
-from ai_taskyard.intake.base import Intake, IntakeReport
+from ai_taskyard.intake.base import Intake, IntakeReport, source_label
 from ai_taskyard.intake.folder import CHECK_EVERY_S
 from ai_taskyard.intake.split import Splitter
 from ai_taskyard.learning import Learner
@@ -759,8 +759,9 @@ class Engine:
         for task in report.tasks:
             state = report.states[task.id]
             why = report.waiting_because.get(task.id)
+            came = source_label(task.source)
             self._say(
-                task.id, f"new from the inbox: {task.title} ({state}{': ' + why if why else ''})"
+                task.id, f"new from {came}: {task.title} ({state}{': ' + why if why else ''})"
             )
 
     def _preflight_queue(self) -> None:

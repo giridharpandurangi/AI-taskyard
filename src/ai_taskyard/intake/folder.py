@@ -47,6 +47,8 @@ class FolderAdapter:
         self.settle_seconds = settle_seconds  # skip files changed this recently (still copying)
         self.clock = clock
         self.problems: list[str] = []
+        self.news: list[str] = []
+        self.more_waiting = False
 
     def skip_existing(self) -> list[str]:
         """First connection: move what's already in the inbox to `inbox/skipped/`."""

@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 
 from ai_taskyard.doctor import FAIL, WARN, count, run_doctor
+from ai_taskyard.intake import email_imap
 from ai_taskyard.intake.read.pdf import PDF_ADD_ON
+from fakeimap import LOGIN_ENV, FakeMailServer, make_email
 
 STUB = (Path(__file__).parent / "fixtures" / "agent_stub.py").as_posix()
 PYTHON = Path(sys.executable).as_posix()
@@ -144,12 +146,44 @@ def test_missing_tool_and_role_problems(home, repo):
     assert ("fail", "[roles] has no runner for splitter") in findings(sections, "Roles")
 
 
-def test_email_switched_on_warns(home, repo):
-    text = good_config(repo) + "\n[intake.email]\nenabled = true\n"
+EMAIL = """
+[intake.email]
+enabled = true
+host = "imap.example.com"
+folder = "agent-tasks"
+allow_senders = ["you@example.com"]
+"""
+
+
+def test_email_checked_by_logging_in(home, repo, monkeypatch):
+    server = FakeMailServer()
+    server.deliver(make_email())
+    monkeypatch.setattr(email_imap, "connect_imap", server.connect)
+    for name, value in LOGIN_ENV.items():
+        monkeypatch.setenv(name, value)
+    (home / "config.toml").write_text(good_config(repo) + EMAIL, encoding="utf-8")
+    assert (
+        "ok",
+        "email: logged in to imap.example.com; folder 'agent-tasks' opened read-only (1 email); "
+        "needs your approval; taken only from you@example.com",
+    ) in findings(run_doctor(home), "Intake")
+    assert not server.changed_anything()
+
+    server.logins.clear()
+    assert (
+        "fail",
+        "email: imap.example.com:993 refused the login in AI_TASKYARD_IMAP_USER / "
+        "AI_TASKYARD_IMAP_PASSWORD: [AUTHENTICATIONFAILED] Invalid credentials (Failure)",
+    ) in findings(run_doctor(home), "Intake")
+
+
+def test_trusted_email_warns(home, repo, monkeypatch):
+    monkeypatch.setattr(email_imap, "connect_imap", FakeMailServer().connect)
+    for name, value in LOGIN_ENV.items():
+        monkeypatch.setenv(name, value)
+    text = good_config(repo) + EMAIL + "trusted = true\n"
     (home / "config.toml").write_text(text, encoding="utf-8")
-    assert any(
-        "email intake comes in a later milestone" in w for w in messages(run_doctor(home), WARN)
-    )
+    assert any("email is trusted" in w for w in messages(run_doctor(home), WARN))
 
 
 def test_file_types_read(home, repo, monkeypatch):

@@ -15,6 +15,9 @@ WORKSPACE_ENV = "AI_TASKYARD_HOME"
 CONFIG_NAME = "config.toml"
 
 PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+EMAIL_ADDRESS_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+IMAP_TLS_PORT = 993  # IMAP over TLS from the first byte
 
 
 class ConfigError(Exception):
@@ -79,11 +82,40 @@ class SourceSettings:
 
 
 @dataclass
+class EmailSettings(SourceSettings):
+    """`[intake.email]` (SPEC.md 6.1): one mail folder, read over TLS, from allowed senders only.
+    The login details stay in environment variables; config.toml only names them."""
+
+    enabled: bool = False
+    trusted: bool = False
+    host: str = ""
+    port: int = IMAP_TLS_PORT
+    username_env: str = "AI_TASKYARD_IMAP_USER"
+    password_env: str = "AI_TASKYARD_IMAP_PASSWORD"
+    folder: str = ""
+    allow_senders: list[str] = field(default_factory=list)  # lower case
+
+
+EMAIL_KEYS = {
+    "enabled",
+    "trusted",
+    "import_existing",
+    "host",
+    "port",
+    "username_env",
+    "password_env",
+    "folder",
+    "allow_senders",
+}
+
+
+@dataclass
 class Config:
     workspace: Path
     projects: dict[str, Project] = field(default_factory=dict)
     cli_trusted: bool = True
     folder: SourceSettings = field(default_factory=SourceSettings)
+    email: EmailSettings = field(default_factory=EmailSettings)
     limits: Limits = field(default_factory=Limits)
     raw: dict = field(default_factory=dict)  # everything, including sections for later milestones
 
@@ -153,6 +185,7 @@ def _parse(workspace: Path, raw: dict) -> Config:
             trusted=_bool(folder, "trusted", "intake.folder", True),
             import_existing=_bool(folder, "import_existing", "intake.folder", False),
         ),
+        email=_parse_email(_table(intake, "email", "intake.email")),
         limits=_parse_limits(_table(raw, "limits")),
         raw=raw,
     )
@@ -187,6 +220,49 @@ def _parse_project(name: str, table: dict) -> Project:
         failed_test_patterns=patterns,
         test_timeout_minutes=int(_number(table, "test_timeout_minutes", label, 30)),
     )
+
+
+def _parse_email(table: dict) -> EmailSettings:
+    label = "intake.email"
+    unknown = sorted(set(table) - EMAIL_KEYS)
+    if unknown:
+        raise ConfigError(f"[{label}] has unknown settings: {', '.join(unknown)}")
+    defaults = EmailSettings()
+    port = table.get("port", defaults.port)
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536:
+        raise ConfigError(f"[{label}] port must be a whole number from 1 to 65535")
+    settings = EmailSettings(
+        enabled=_bool(table, "enabled", label, defaults.enabled),
+        trusted=_bool(table, "trusted", label, defaults.trusted),
+        import_existing=_bool(table, "import_existing", label, defaults.import_existing),
+        host=_string(table, "host", label, "").strip(),
+        port=port,
+        username_env=_env_name(table, "username_env", label, defaults.username_env),
+        password_env=_env_name(table, "password_env", label, defaults.password_env),
+        folder=_string(table, "folder", label, "").strip(),
+        allow_senders=[s.lower() for s in _string_list(table, "allow_senders", label)],
+    )
+    for sender in settings.allow_senders:
+        if not EMAIL_ADDRESS_RE.match(sender):
+            raise ConfigError(f"[{label}] allow_senders: {sender!r} isn't an email address")
+    if settings.enabled:
+        missing = [key for key in ("host", "folder", "allow_senders") if not getattr(settings, key)]
+        if missing:
+            raise ConfigError(
+                f"[{label}] is switched on but has no {', '.join(missing)}: email is only "
+                "taken from one mail folder, and only from the senders you list"
+            )
+    return settings
+
+
+def _env_name(table: dict, key: str, label: str, default: str) -> str:
+    value = _string(table, key, label, default).strip()
+    if not ENV_NAME_RE.match(value):
+        raise ConfigError(
+            f"[{label}] {key} must be the name of an environment variable, like {default!r}; "
+            "the value itself never goes in config.toml"
+        )
+    return value
 
 
 def _parse_limits(table: dict) -> Limits:

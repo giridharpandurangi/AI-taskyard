@@ -82,6 +82,22 @@ def test_markdown_task_file_is_read_in_full(home):
     assert state(home, "T-0001") == "queued"
 
 
+def test_other_sections_of_a_task_file_are_kept(home):
+    drop(
+        home,
+        "retries.md",
+        "---\nproject: other-app\n---\n## What\nRetry on network errors.\n\n## Steps\n"
+        "1. Wrap the upload.\n\n## Done when\n- It retries.\n\n## Notes\nUse the backoff helper.\n",
+    )
+    intake(home)
+    task = read_task(home, "T-0001")
+    assert task.what == (
+        "Retry on network errors.\n\n### Steps\n1. Wrap the upload.\n\n### Notes\n"
+        "Use the backoff helper."
+    )
+    assert task.done_when == "- It retries."
+
+
 def test_title_from_heading(home):
     drop(home, "x.md", "---\nproject: example-app\n---\n# Speed up search\nIt is slow.\n")
     intake(home)
@@ -248,15 +264,15 @@ def test_run_once_command(run, home):
     drop(home, "scan.pdf", b"%PDF")
     code, out, _ = run("run", "--once")
     assert code == 0
-    assert "T-0001  new from the inbox: Fix the header (queued)" in out
-    assert "T-0002  new from the inbox: scan (awaiting_approval" in out
+    assert "T-0001  new from the inbox folder: Fix the header (queued)" in out
+    assert "T-0002  new from the inbox folder: scan (awaiting_approval" in out
     assert "can't be read" in out
     # The test config's repo doesn't exist, so T-0001 stops at preflight; T-0002 waits for you.
     assert "T-0001  preflight: needs_you" in out
     assert "Waiting for you:" in out
     assert "ai-taskyard approve T-0002 or reject T-0002" in out
     code, out, _ = run("run", "--once")
-    assert "new from the inbox" not in out
+    assert "new from the inbox folder" not in out
     assert "Nothing more to do for now. Tasks: 1 awaiting_approval, 1 needs_you." in out
 
 
