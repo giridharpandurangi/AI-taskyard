@@ -2,8 +2,8 @@
 
 |            |                                                                       |
 |------------|-----------------------------------------------------------------------|
-| Status     | **v0.5, approved by the owner on 3 December 2026.** v0.5 reads Word files with the standard library instead of python-docx, and for an untrusted source runs the splitter only after you approve the input (4, 6.1, 8). v0.4 added two optional project settings to the example config (9.3): `test_timeout_minutes` and `failed_test_patterns`. v0.3 renamed the project to AI Taskyard (working name: agent-kit). Changes need the owner's approval. |
-| Date       | 3 December 2026                                                       |
+| Status     | **v0.6, approved by the owner on 4 December 2026.** v0.6 describes the email adapter as built: a read-only folder, a `[project]` tag in the subject, and the mail server's sender check, which holds an email that failed it for your approval (6.1); the example config gains `import_existing` and an optional `port` for email (9.3). v0.5 reads Word files with the standard library instead of python-docx, and for an untrusted source runs the splitter only after you approve the input (4, 6.1, 8). v0.4 added two optional project settings to the example config (9.3): `test_timeout_minutes` and `failed_test_patterns`. v0.3 renamed the project to AI Taskyard (working name: agent-kit). Changes need the owner's approval. |
+| Date       | 4 December 2026                                                       |
 | License    | MIT                                                                   |
 | Visual     | `docs/flow.html` shows this whole spec as one diagram.                |
 
@@ -192,9 +192,12 @@ the daily log. The adapter keeps retrying with backoff.
 - **Command line:** `ai-taskyard add "Title" --project NAME [--file FILE] [--risk LEVEL]`. Trusted.
 - **Watched folder:** any supported file dropped into the workspace's `inbox/` folder becomes a
   task. The file is moved to `inbox/processed/` afterwards. Trusted.
-- **Email (IMAP),** an optional adapter in a later milestone: one mailbox folder, an encrypted
-  (TLS) connection, an allowlist of senders, and login details read from environment variables.
-  Not trusted.
+- **Email (IMAP),** an optional adapter: one mail folder, opened read-only (emails are never
+  changed, moved or marked), an encrypted (TLS) connection, an allowlist of senders, and login
+  details read from environment variables. Not trusted. A `[project]` tag at the start of the
+  subject picks the project. Each task notes the mail server's own check of the sender (DMARC,
+  DKIM, SPF). An email that failed it always waits for your approval, and so does one it didn't
+  confirm if you make email trusted.
 
 **Writing a new adapter:** one Python module with a `poll()` function that returns new inputs.
 File reading, splitting, trust and health tracking are all handled by the core.
@@ -740,10 +743,12 @@ enabled = true
 trusted = true
 import_existing = false
 
-[intake.email]                   # optional adapter, later milestone
+[intake.email]                   # optional adapter
 enabled = false
 trusted = false
+import_existing = false
 host = "imap.example.com"
+port = 993                       # optional (default 993): IMAP over TLS
 username_env = "AI_TASKYARD_IMAP_USER"
 password_env = "AI_TASKYARD_IMAP_PASSWORD"
 folder = "agent-tasks"
