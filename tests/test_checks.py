@@ -527,6 +527,21 @@ def store(tmp_path):
         yield opened
 
 
+def test_tests_by_code_fail_when_the_failing_names_may_be_cut_off():
+    """Security audit F-23: a new failure printed early fell out of the kept output, and the
+    names left were all known failures."""
+    known = outcome(output=f"FAILED {OLD} - boom")
+    assert judge_tests(TESTS_PROJECT, known, baseline(failing=[OLD])).passed
+    cut = outcome(output=f"FAILED {OLD} - boom", cut=True)
+    result = judge_tests(TESTS_PROJECT, cut, baseline(failing=[OLD]))
+    assert not result.passed
+    assert result.detail.startswith(
+        "the tests failed (exit code 1) and printed more than 200,000 characters, so not every "
+        "failing test could be read"
+    )
+    assert judge_tests(TESTS_PROJECT, outcome(0, cut=True), None).passed
+
+
 def test_close_check_needs_every_check_in_the_latest_round(store):
     assert [m.what for m in close_check(store, "T-0001", open_questions=False, head=None)] == [
         "the verifier hasn't passed the latest work",

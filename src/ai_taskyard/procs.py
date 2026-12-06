@@ -10,6 +10,7 @@ import signal
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -171,6 +172,7 @@ class ShellOutcome:
     timed_out: bool = False
     start_error: str = ""  # why it couldn't start, if it couldn't
     stopped: bool = False  # stopped on request before it finished
+    cut: bool = False  # it printed more than MAX_KEPT_OUTPUT: the start of `output` is gone
 
     @property
     def ok(self) -> bool:
@@ -190,17 +192,19 @@ def run_shell(
     Setting `stop` ends it early, with anything it started.
     """
     started = time.monotonic()
-    chunks: list[str] = []
+    chunks: deque[str] = deque()
     size = 0
+    cut = False
     lock = threading.Lock()
 
     def keep(text: str) -> None:
-        nonlocal size
+        nonlocal size, cut
         with lock:
             chunks.append(text)
             size += len(text)
             while size > MAX_KEPT_OUTPUT and len(chunks) > 1:
-                size -= len(chunks.pop(0))
+                size -= len(chunks.popleft())
+                cut = True
 
     try:
         proc = subprocess.Popen(
@@ -242,4 +246,5 @@ def run_shell(
         duration_s=time.monotonic() - started,
         timed_out=timed_out,
         stopped=stopped,
+        cut=cut,
     )

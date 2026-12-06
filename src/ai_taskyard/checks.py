@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 from ai_taskyard.baseline import ERROR, FAILED, PASSED, TIMEOUT, UNKNOWN_FAILURES, summarize
 from ai_taskyard.config import Project
 from ai_taskyard.models import Task, split_front_matter, split_sections
-from ai_taskyard.procs import ShellOutcome, run_shell
+from ai_taskyard.procs import MAX_KEPT_OUTPUT, ShellOutcome, run_shell
 from ai_taskyard.redact import find_secrets
 from ai_taskyard.risk import HIGH, LEVELS
 from ai_taskyard.store import Baseline, Store
@@ -463,6 +463,14 @@ def judge_tests(project: Project, outcome: ShellOutcome, baseline: Baseline | No
             f"the tests failed (exit code {outcome.exit_code}) and the failing tests couldn't "
             "be told apart from ones that failed before; set failed_test_patterns if your test "
             "tool isn't a common one",
+        )
+    if outcome.cut:  # a failure printed early may be in the part that's gone
+        return TestsByCode(
+            False,
+            f"the tests failed (exit code {outcome.exit_code}) and printed more than "
+            f"{MAX_KEPT_OUTPUT:,} characters, so not every failing test could be read; make "
+            "the test command print less (fewer passing tests listed, less logging)",
+            now_run.failing,
         )
     known = set(baseline.failing) if baseline and baseline.status == FAILED else set()
     if baseline is None or baseline.status not in (PASSED, FAILED):

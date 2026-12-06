@@ -86,6 +86,12 @@ def test_a_program_left_running_is_stopped_only_if_it_is_the_same_one():
     assert not stop_left_behind(proc.pid, started)
 
 
+def test_run_shell_says_when_it_cut_the_output(tmp_path):
+    loud = run_shell(f"{PY} -c \"print('x' * 300000)\"", cwd=tmp_path, timeout_s=60)
+    assert loud.cut and len(loud.output) <= 200_000 + 10_000
+    assert not run_shell(f'{PY} -c "print(1)"', cwd=tmp_path, timeout_s=60).cut
+
+
 def test_run_shell_timeout(tmp_path):
     started = time.monotonic()
     outcome = run_shell(f'{PY} -c "import time; time.sleep(30)"', cwd=tmp_path, timeout_s=1)
