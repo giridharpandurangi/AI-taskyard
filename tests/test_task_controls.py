@@ -105,6 +105,49 @@ def test_cancel(run, home):
     assert "T-0001 is cancelled; `cancel` only works on a task that isn't finished" in err
 
 
+def family(home, children: int = 2) -> tuple[str, list[str]]:
+    """A task split into child tasks, as the engine leaves it: the parent working, its first
+    child queued and the others waiting their turn (new)."""
+    with Store.open(home) as store:
+
+        def make(title: str, parent: str | None = None) -> str:
+            return store.create_task(
+                title=title,
+                project="example-app",
+                source="cli",
+                source_id=store.new_source("cli"),
+                trust="trusted",
+                risk=None,
+                parent_id=parent,
+            ).id
+
+        parent = make("Big job")
+        for step in ("queued", "preflight", "planning", "working"):
+            store.set_state(parent, step)
+        kids = [make(f"Part {number}", parent) for number in range(1, children + 1)]
+        store.set_state(kids[0], "queued", "child task 1: it goes first")
+    return parent, kids
+
+
+def walk(home, task_id: str, *steps: str) -> None:
+    with Store.open(home) as store:
+        for step in steps:
+            store.set_state(task_id, step)
+
+
+def test_retry_brings_back_children_stopped_with_it_after_a_note(run, home):
+    parent, (first, second) = family(home)
+    walk(home, first, "preflight", "planning", "working")
+    assert run("stop", parent)[0] == 0
+    assert state(home, first) == "needs_you"
+    with Store.open(home) as store:  # the librarian, say, writes to its history meanwhile
+        store.add_note(first, "librarian: nothing new to learn")
+    code, out, _ = run("retry", parent)
+    assert code == 0
+    assert f"Its child tasks too: {first}." in out
+    assert [state(home, t) for t in (parent, first, second)] == ["queued", "queued", "new"]
+
+
 def test_unknown_task(run):
     code, _, err = run("approve", "T-0099")
     assert code == 1

@@ -412,7 +412,7 @@ def _with_children(store: Store, task_id: str, command: str) -> list[str]:
         elif (
             command == "retry"
             and child.state == "needs_you"
-            and store.events(child.id)[-1].message.startswith(STOPPED_WITH_PARENT)
+            and _last_move(store, child.id).startswith(STOPPED_WITH_PARENT)
         ):
             store.reset_retries(child.id)
             store.set_state(child.id, "queued", f"retried with its parent task {task_id}")
@@ -420,6 +420,12 @@ def _with_children(store: Store, task_id: str, command: str) -> list[str]:
             continue
         done.append(child.id)
     return done
+
+
+def _last_move(store: Store, task_id: str) -> str:
+    """Why the task last changed state. Notes written since (the librarian's, say) don't count."""
+    moves = [event for event in store.events(task_id) if event.kind == "state"]
+    return moves[-1].message if moves else ""
 
 
 def _unpause_task_runners(store: Store, config: Config, task_id: str) -> list[str]:
