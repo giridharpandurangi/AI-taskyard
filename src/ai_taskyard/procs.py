@@ -28,11 +28,32 @@ def hide_from_children(*names: str) -> None:
     _HIDDEN.update(name.upper() for name in names)
 
 
+# Windows looks for a program in the current folder before it looks on PATH: cmd.exe does (and
+# so do the .cmd launchers npm installs for AI tools, when they start `node`), and so does
+# shutil.which. The current folder is often a worktree an AI worker wrote, so a node.cmd or
+# git.bat it left there would run as you, outside the AI tool's sandbox. This setting, which
+# Windows itself reads, turns that search off.
+_NO_CURRENT_FOLDER = "NODEFAULTCURRENTDIRECTORYINEXEPATH"
+
+
+def never_look_in_the_current_folder() -> None:
+    """Windows: programs AI Taskyard looks up (shutil.which) are never taken from the current
+    folder. Done once, when this module is first imported."""
+    if os.name == "nt":
+        os.environ[_NO_CURRENT_FOLDER] = "1"
+
+
+never_look_in_the_current_folder()
+
+
 def child_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     """The environment for a program AI Taskyard starts: its own without the mailbox login,
-    plus `extra`."""
+    plus `extra`. On Windows the program never looks for others in its own folder first."""
     env = {name: value for name, value in os.environ.items() if name.upper() not in _HIDDEN}
     env.update(extra or {})
+    if os.name == "nt":
+        env = {name: value for name, value in env.items() if name.upper() != _NO_CURRENT_FOLDER}
+        env[_NO_CURRENT_FOLDER] = "1"
     return env
 
 

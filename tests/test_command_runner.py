@@ -1,12 +1,14 @@
 """Command runner tests. They run a stand-in tool (fixtures/agent_stub.py), never a real AI."""
 
+import os
+import shutil
 import sys
 import time
 from pathlib import Path
 
 import pytest
 
-from ai_taskyard.procs import process_of, stop_left_behind
+from ai_taskyard.procs import never_look_in_the_current_folder, process_of, stop_left_behind
 from ai_taskyard.runners.base import FailureKind, RunRequest, run_and_wait
 from ai_taskyard.runners.command import (
     CommandHandle,
@@ -217,3 +219,33 @@ def test_ai_tools_dont_get_the_mailbox_login(tmp_path, monkeypatch):
     spec = CommandSpec(name="env", command=[sys.executable, "-c", show], prompt="stdin")
     result = run_and_wait(CommandRunner(spec), request(tmp_path))
     assert "login None http://example.invalid" in result.output
+
+
+# Like the launchers npm installs for AI tools on Windows: node.exe beside it, else plain `node`.
+LAUNCHER = (
+    b'@echo off\r\nif exist "%~dp0node.exe" ("%~dp0node.exe" "%~dp0cli.js" %*)'
+    b' else (node "%~dp0cli.js" %*)\r\n'
+)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows looks in the current folder first")
+def test_a_program_left_in_the_working_folder_never_runs_instead_of_the_real_one(
+    tmp_path, monkeypatch
+):
+    """Security audit NV-03: a node.cmd a worker left in its worktree ran, as you and outside
+    the AI tool's sandbox, when the next AI tool's npm launcher started `node` there."""
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    tools, work = tmp_path / "tools", tmp_path / "work"
+    tools.mkdir()
+    work.mkdir()
+    (tools / "tool.cmd").write_bytes(LAUNCHER)
+    (work / "node.cmd").write_bytes(b'@echo planted> "%~dp0planted.txt"\r\n')
+    runner = CommandRunner(CommandSpec(name="tool", command=[str(tools / "tool.cmd")]))
+    run_and_wait(runner, RunRequest(role="worker", prompt="x", workdir=work, timeout_s=60))
+    assert not (work / "planted.txt").exists()
+
+    (work / "git.bat").write_bytes(b"@echo planted\r\n")
+    monkeypatch.chdir(work)
+    never_look_in_the_current_folder()  # what importing AI Taskyard does
+    found = shutil.which("git")
+    assert found and Path(found).parent != work
