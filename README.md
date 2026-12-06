@@ -21,6 +21,8 @@ and a daily log records what happened.
 > how things stand, and a daily log records each day.
 > Tested on Windows (Python 3.14 and 3.12) and Linux (Ubuntu 24.04 in WSL, Python 3.12).
 > The design is in [SPEC.md](SPEC.md); the build order is in its section 11.
+> [docs/how-it-works.md](docs/how-it-works.md) explains every part in detail, and
+> [docs/flow.html](docs/flow.html) shows it as one diagram.
 
 ## Try it
 
