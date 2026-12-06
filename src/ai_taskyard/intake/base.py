@@ -16,6 +16,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Protocol
 
@@ -135,7 +136,15 @@ class Intake:
                 wait = 0.0
             self.due[adapter.name] = self.clock() + wait
             for item in items:
-                self._take(item, report)
+                try:
+                    self._take(item, report)
+                except Exception as exc:  # one bad input must not stop intake, or the loop
+                    self.store.finish_source(item.source_id)  # never tried again
+                    kept = f"; the original is kept at {item.file}" if item.file else ""
+                    report.news.append(
+                        f"{item.name or item.source_id} from {adapter.label} couldn't be turned "
+                        f"into a task ({_failure(exc)}). It won't be tried again{kept}"
+                    )
         return report
 
     def _sources(self) -> list[tuple[Adapter, SourceSettings]]:
@@ -162,8 +171,10 @@ class Intake:
                 report.news.append(self._connect(adapter, settings))
             items = adapter.poll()
             problem = "; ".join(adapter.problems)
-        except OSError as exc:
+        except OSError as exc:  # the adapter's own errors are written for people
             problem = str(exc) or type(exc).__name__
+        except Exception as exc:  # anything else is recorded too, and retried, never fatal
+            problem = _failure(exc)
         report.news.extend(adapter.news)  # even if the check failed part-way
         was = self.store.source_health().get(adapter.name)
         health = self.store.record_source_check(
@@ -227,7 +238,12 @@ def accept(store: Store, config: Config, item: IncomingItem) -> list[Task]:
     An input that may ask for several things also joins the splitter's queue; the splitter
     looks at it once the task is queued (for an untrusted source: once you approve it).
     """
-    content = _read(item)
+    try:
+        content = _read(item)
+    except Exception as exc:  # held as "can't be read" for you to look at, not fatal
+        title = one_line(Path(item.name).stem if item.name else "") or "Untitled task"
+        why = f"reading it failed ({_failure(exc)})"
+        content = _Content(title, title, "", {}, False, why, [], False)
     notes = list(item.notes) + content.notes  # recorded on the task
     problems: list[str] = []  # these also hold the task for you to look at
 
@@ -355,10 +371,18 @@ def one_line(text: str) -> str:
 
 
 def _text_field(meta: dict, key: str) -> str | None:
+    """A front matter value as text. Only plain values count (text, a number, true or false,
+    a date): a list or table is ignored, as the YAML could be built to be huge as text."""
     value = meta.get(key)
-    if value is None:
+    if not isinstance(value, (str, int, float, date)):  # bool is an int
         return None
     return str(value).strip() or None
+
+
+def _failure(exc: BaseException) -> str:
+    """What went wrong, short enough for a note."""
+    text = " ".join(str(exc).split())[:200]
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
 def _choice(meta: dict, key: str, allowed: tuple[str, ...], notes: list[str]) -> str | None:

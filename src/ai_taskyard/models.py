@@ -200,6 +200,17 @@ def parse_datetime(value: object) -> datetime:
     raise TaskFileError("created date is missing")
 
 
+class _NoAliasLoader(yaml.SafeLoader):
+    """yaml.safe_load without aliases (`*name`). A few hundred bytes of nested aliases can
+    stand for gigabytes of text once a value is written out, and no file AI Taskyard reads
+    needs them."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError("aliases (*name) aren't allowed")
+        return super().compose_node(parent, index)
+
+
 def split_front_matter(text: str) -> tuple[dict, str]:
     """Split `---` front matter from the rest of a Markdown file.
 
@@ -215,8 +226,8 @@ def split_front_matter(text: str) -> tuple[dict, str]:
             raw = "".join(lines[1:index])
             body = "".join(lines[index + 1 :])
             try:
-                meta = yaml.safe_load(raw) if raw.strip() else {}
-            except yaml.YAMLError as exc:
+                meta = yaml.load(raw, Loader=_NoAliasLoader) if raw.strip() else {}
+            except Exception as exc:  # bad YAML, an impossible date, nesting too deep, ...
                 raise TaskFileError(f"front matter is not valid YAML: {exc}") from exc
             if not isinstance(meta, dict):
                 raise TaskFileError("front matter must be a list of `key: value` lines")

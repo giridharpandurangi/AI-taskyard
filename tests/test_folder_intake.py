@@ -284,3 +284,98 @@ def test_non_utf8_text_still_becomes_a_task(home, encoding):
     with Store.open(home) as store:
         notes = [e.message for e in store.events("T-0001") if e.kind == "note"]
     assert any("not valid UTF-8" in n for n in notes)
+
+
+# --- one bad input never stops intake (security audit F-02, F-03) -------------------------------
+
+
+def test_impossible_date_in_front_matter_is_noted_not_fatal(home):
+    drop(home, "a-request.md", "---\ndue: 2024-13-01\n---\nPlease update the changelog.\n")
+    drop(home, "b-good.txt", "Fix the header\n")
+    report = intake(home)
+    assert [t.title for t in report.tasks] == ["due: 2024-13-01", "Fix the header"]
+    with Store.open(home) as store:
+        notes = [e.message for e in store.events("T-0001") if e.kind == "note"]
+    assert any("front matter ignored" in n for n in notes)
+
+
+def test_input_that_cant_be_read_for_any_reason_is_held_for_you(home, monkeypatch):
+    import ai_taskyard.intake.base as base
+
+    real = base._read
+
+    def breaks_on_a(item):
+        if item.name.endswith("a-bad.txt"):
+            raise RuntimeError("something unexpected")
+        return real(item)
+
+    monkeypatch.setattr(base, "_read", breaks_on_a)
+    drop(home, "a-bad.txt")
+    drop(home, "b-good.txt", "Fix the footer\n")
+    report = intake(home)
+    assert [t.title for t in report.tasks] == ["a-bad", "Fix the footer"]
+    assert state(home, "T-0001") == "awaiting_approval"
+    with Store.open(home) as store:
+        why = store.events("T-0001")[-1].message
+    assert "can't be read" in why and "RuntimeError: something unexpected" in why
+
+
+def test_input_that_breaks_intake_is_set_aside_not_tried_again(home, monkeypatch):
+    import ai_taskyard.intake.base as base
+
+    real = base.accept
+
+    def breaks_on_a(store, config, item):
+        if item.name.endswith("a-bad.txt"):
+            raise RuntimeError("something unexpected")
+        return real(store, config, item)
+
+    monkeypatch.setattr(base, "accept", breaks_on_a)
+    drop(home, "a-bad.txt")
+    drop(home, "b-good.txt", "Fix the footer\n")
+    report = intake(home)
+    assert [t.title for t in report.tasks] == ["Fix the footer"]
+    [said] = [n for n in report.news if "a-bad.txt" in n]
+    assert "couldn't be turned into a task (RuntimeError: something unexpected)" in said
+    assert "won't be tried again" in said and "processed" in said
+    again = intake(home)  # a restart doesn't replay it
+    assert again.tasks == [] and not [n for n in again.news if "a-bad.txt" in n]
+
+
+def test_a_source_check_that_fails_unexpectedly_is_recorded_not_fatal(home, monkeypatch):
+    from ai_taskyard.intake.folder import FolderAdapter as Folder
+
+    def broken(self):
+        raise RuntimeError("the adapter broke")
+
+    monkeypatch.setattr(Folder, "poll", broken)
+    assert intake(home).tasks == []
+    with Store.open(home) as store:
+        health = store.source_health()["folder"]
+    assert health.failed_in_row == 1
+
+
+def _alias_bomb(levels: int) -> str:
+    lines = ["---", 'l0: &l0 ["x","x","x","x","x","x","x","x","x","x"]']
+    for n in range(1, levels):
+        lines.append(f"l{n}: &l{n} [" + ",".join([f"*l{n - 1}"] * 10) + "]")
+    lines += [f"title: *l{levels - 1}", f"project: *l{levels - 1}", "---"]
+    return "\n".join(lines) + "\nPlease update the changelog.\n"
+
+
+def test_yaml_aliases_in_front_matter_are_refused(home):
+    drop(home, "bomb.md", _alias_bomb(9))  # about 500 bytes; billions of items as text
+    report = intake(home)
+    assert len(report.tasks) == 1
+    with Store.open(home) as store:
+        notes = [e.message for e in store.events("T-0001") if e.kind == "note"]
+    assert any("front matter ignored" in n and "aliases" in n for n in notes)
+
+
+def test_only_plain_front_matter_values_are_read(home):
+    drop(home, "a.md", "---\ntitle: [one, two]\nproject: {a: b}\nrisk: [high]\n---\nFix it\n")
+    intake(home)
+    task = read_task(home, "T-0001")
+    assert task.title == "Fix it"
+    assert task.project == ""
+    assert task.risk is None
