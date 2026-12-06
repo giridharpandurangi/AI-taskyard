@@ -16,6 +16,7 @@ from ai_taskyard.intake.read.common import MAX_TEXT_CHARS, ReadResult, unreadabl
 
 PDF_ADD_ON = 'pip install "ai-taskyard[pdf]"'
 MAX_PAGES = 1000  # pages read from one PDF; the text limit usually stops it sooner
+MAX_CONTENT_BYTES = 8 * 1024 * 1024  # page drawing instructions read, all pages together
 
 
 def pdf_add_on_missing() -> bool:
@@ -33,9 +34,21 @@ def read_pdf(path: Path) -> ReadResult:
             reader = pypdf.PdfReader(path)
             if reader.is_encrypted and not _opens_without_password(reader):
                 return unreadable("the PDF is protected with a password")
-            size = 0
+            size = content = 0
+            stopped = None  # the page where reading stopped, if it stopped early
+            seen: set[object] = set()
             for number, page in enumerate(reader.pages):
                 if number >= MAX_PAGES or size > MAX_TEXT_CHARS:
+                    break
+                # Pages that share their drawing instructions with an earlier page have nothing
+                # new to read, and each read costs as much as the instructions are long.
+                key = _contents_key(page)
+                if key is not None and key in seen:
+                    continue
+                seen.add(key)
+                content += _contents_size(page)
+                if content > MAX_CONTENT_BYTES:
+                    stopped = number
                     break
                 text = (page.extract_text() or "").strip()
                 size += len(text)
@@ -48,7 +61,26 @@ def read_pdf(path: Path) -> ReadResult:
         return unreadable(
             "the PDF has no text in it (a scanned image?); reading scanned pages isn't supported"
         )
-    return ReadResult(text=text + "\n", readable=True)
+    note = ""
+    if stopped is not None:
+        note = f"only its first {stopped} pages were read: the rest would take too long to read"
+    return ReadResult(text=text + "\n", readable=True, note=note)
+
+
+def _contents_key(page) -> object:
+    """What a page's drawing instructions (its /Contents) are, by object number, or None."""
+    contents = page.raw_get("/Contents") if "/Contents" in page else None
+    if contents is None:
+        return None
+    refs = contents if isinstance(contents, list) else [contents]
+    numbers = tuple((getattr(r, "idnum", None), getattr(r, "generation", None)) for r in refs)
+    return None if any(number is None for number, _ in numbers) else numbers
+
+
+def _contents_size(page) -> int:
+    """How long a page's drawing instructions are, unpacked."""
+    contents = page.get_contents()
+    return len(contents.get_data()) if contents is not None else 0
 
 
 def _opens_without_password(reader) -> bool:

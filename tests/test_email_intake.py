@@ -793,3 +793,15 @@ def test_the_servers_own_pass_confirms_the_sender():
     assert _checked("mx.example.net; dmarc = pass header.from = Example.COM.").confirmed
     assert _checked('mx.example.net; dmarc=pass (aligned) header.from="example.com"').confirmed
     assert not _checked(PASSED, sender="Other <someone@other.example>").confirmed
+
+
+def test_html_to_text_takes_linear_time_on_nested_links():
+    """Security audit F-10: each closing link re-read all the text since it opened."""
+    import time
+
+    nested = "<a href='https://example.com/x'>" * 1_000_000 + "text" + "</a>" * 1_000_000
+    started = time.process_time()
+    html_to_text(nested)
+    assert time.process_time() - started < 20  # quadratic took hours
+    small = "<a href='https://a.example'>x <a href='https://b.example'>y</a></a> done"
+    assert html_to_text(small) == "x y (https://b.example) (https://a.example) done"

@@ -11,6 +11,7 @@ from __future__ import annotations
 import posixpath
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 
 from ai_taskyard.intake.read.common import ReadResult, unreadable
@@ -19,13 +20,14 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _RELS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _MAIN_PART = "/officeDocument"  # how the package names its main document part
 MAX_PART_BYTES = 20 * 1024 * 1024  # XML read from one part, however well it compresses
+MAX_RELS_BYTES = 1024 * 1024  # the package's list of parts is small in a real file
 
 
 def read_docx(path: Path) -> ReadResult:
     try:
         with zipfile.ZipFile(path) as package:
             data = _read_part(package, _main_part(package))
-    except (zipfile.BadZipFile, KeyError, OSError, ValueError) as exc:
+    except (zipfile.BadZipFile, KeyError, OSError, ValueError, MemoryError) as exc:
         return unreadable(f"the Word file can't be read ({_why(exc)})")
     if data is None:
         return unreadable("the Word file is too big to read")
@@ -33,10 +35,12 @@ def read_docx(path: Path) -> ReadResult:
         return unreadable("the Word file can't be read (it declares a DOCTYPE)")
     try:
         root = ET.fromstring(data)
+        body = root.find(f"{W}body")
+        lines = _blocks(body) if body is not None else []
     except ET.ParseError as exc:
         return unreadable(f"the Word file can't be read (its XML is damaged: {exc})")
-    body = root.find(f"{W}body")
-    lines = _blocks(body) if body is not None else []
+    except (MemoryError, RecursionError):
+        return unreadable("the Word file can't be read (it's built too deep or too big)")
     text = _tidy(lines)
     if not text:
         return unreadable("the Word file has no text in it")
@@ -46,7 +50,10 @@ def read_docx(path: Path) -> ReadResult:
 def _main_part(package: zipfile.ZipFile) -> str:
     """The main document's name in the zip, from the package's relationships."""
     try:
-        rels = ET.fromstring(package.read("_rels/.rels"))
+        data = _read_part(package, "_rels/.rels", MAX_RELS_BYTES)
+        if data is None or b"<!DOCTYPE" in data[:4096]:
+            return "word/document.xml"
+        rels = ET.fromstring(data)
     except (KeyError, ET.ParseError):
         return "word/document.xml"
     for rel in rels.iter(f"{_RELS}Relationship"):
@@ -57,10 +64,13 @@ def _main_part(package: zipfile.ZipFile) -> str:
     return "word/document.xml"
 
 
-def _read_part(package: zipfile.ZipFile, name: str) -> bytes | None:
+def _read_part(package: zipfile.ZipFile, name: str, limit: int | None = None) -> bytes | None:
+    """A part of the package, or None if it's bigger than `limit` (MAX_PART_BYTES if not
+    given) once unpacked."""
+    limit = MAX_PART_BYTES if limit is None else limit
     with package.open(name) as part:
-        data = part.read(MAX_PART_BYTES + 1)
-    return None if len(data) > MAX_PART_BYTES else data
+        data = part.read(limit + 1)
+    return None if len(data) > limit else data
 
 
 def _blocks(parent: ET.Element) -> list[str]:
@@ -120,11 +130,36 @@ def _table(table: ET.Element) -> list[str]:
     for row in table.findall(f"{W}tr"):  # its own rows; a table inside a cell is in that cell
         cells = []
         for cell in row.findall(f"{W}tc"):
-            texts = (_runs_text(p).strip() for p in cell.iter(f"{W}p"))
-            cells.append(" ".join(" ".join(text.split()) for text in texts if text))
+            cells.append(_cell_text(cell))
         if any(cells):
             rows.append(" | ".join(cells))
     return rows
+
+
+def _cell_text(cell: ET.Element) -> str:
+    """A table cell's text: each paragraph in it (a table inside the cell included) once, in
+    order. One pass over the cell, so paragraphs inside paragraphs cost no more than their size:
+    text goes to the innermost paragraph it's in."""
+    paragraphs: list[list[str]] = []
+    stack: list[tuple[Iterator[ET.Element], int]] = [(iter(cell), -1)]
+    while stack:
+        children, current = stack[-1]
+        node = next(children, None)
+        if node is None:
+            stack.pop()
+            continue
+        if node.tag == f"{W}p":
+            paragraphs.append([])
+            current = len(paragraphs) - 1
+        elif current >= 0 and node.tag == f"{W}t":
+            paragraphs[current].append(node.text or "")
+        elif current >= 0 and node.tag == f"{W}tab":
+            paragraphs[current].append("\t")
+        elif current >= 0 and node.tag in (f"{W}br", f"{W}cr"):
+            paragraphs[current].append("\n")
+        stack.append((iter(node), current))
+    texts = ("".join(parts).strip() for parts in paragraphs)
+    return " ".join(" ".join(text.split()) for text in texts if text)
 
 
 def _tidy(lines: list[str]) -> str:

@@ -235,3 +235,89 @@ def test_too_big_file_isnt_read(tmp_path, monkeypatch):
         False,
         "it's too big to read (4 MB; the limit is 3 MB)",
     )
+
+
+# --- reading takes time in proportion to the file (security audit F-11 to F-13) ----------------
+
+
+def _aliased_pdf(tmp_path, copies: int) -> Path:
+    """A PDF whose pages all share the first page's drawing instructions."""
+    from pypdf.generic import NameObject
+
+    one = tmp_path / "one.pdf"
+    one.write_bytes(make_pdf(["BT /F1 12 Tf 72 720 Td (Fix the header) Tj ET"]))
+    writer = pypdf.PdfWriter(clone_from=one)
+    first = writer.pages[0]
+    for _ in range(copies):
+        page = writer.add_blank_page(612, 792)
+        page[NameObject("/Contents")] = first.raw_get("/Contents")
+        page[NameObject("/Resources")] = first.raw_get("/Resources")
+    path = tmp_path / "aliased.pdf"
+    writer.write(path)
+    return path
+
+
+def test_pdf_pages_sharing_their_drawing_are_read_once(tmp_path, monkeypatch):
+    """Security audit F-11: every page sharing one stream re-read the whole stream."""
+    reads = []
+    extract = pypdf.PageObject.extract_text
+    monkeypatch.setattr(
+        pypdf.PageObject, "extract_text", lambda page, *a, **k: reads.append(1) or extract(page)
+    )
+    result = read_file(_aliased_pdf(tmp_path, 16))
+    assert result.text == "Fix the header\n"
+    assert len(reads) == 1
+
+
+def test_pdf_reading_stops_at_its_drawing_limit(tmp_path, monkeypatch):
+    from ai_taskyard.intake.read import pdf as pdf_module
+
+    pages = [f"BT /F1 12 Tf 72 720 Td (Page {n}) Tj ET" for n in range(1, 4)]
+    path = tmp_path / "pages.pdf"
+    path.write_bytes(make_pdf(pages))
+    monkeypatch.setattr(pdf_module, "MAX_CONTENT_BYTES", len(pages[0]) * 2 + 4)
+    result = read_file(path)
+    assert result.text == "Page 1\n\nPage 2\n"
+    assert result.note == "only its first 2 pages were read: the rest would take too long to read"
+
+
+def test_word_nested_paragraphs_in_a_cell_take_linear_time(tmp_path):
+    """Security audit F-13: each paragraph in a cell re-read the paragraphs inside it."""
+    import time
+
+    depth = 20_000
+    cell = "<w:p>" * depth + "<w:r><w:t>deep</w:t></w:r>" + "</w:p>" * depth
+    body = f"<w:tbl><w:tr><w:tc>{cell}</w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc>"
+    body += "</w:tr></w:tbl>"
+    started = time.process_time()
+    result = read_file(docx(tmp_path, body))
+    assert time.process_time() - started < 10  # quadratic took about a minute
+    assert result.text == "deep | b\n"
+
+
+def test_word_text_around_a_paragraph_inside_a_paragraph(tmp_path):
+    inner = "<w:p><w:r><w:t>inner</w:t></w:r></w:p>"
+    cell = f"<w:p><w:r><w:t>before</w:t></w:r>{inner}<w:r><w:t> after</w:t></w:r></w:p>"
+    body = f"<w:tbl><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>"
+    assert read_file(docx(tmp_path, body)).text == "before after inner\n"
+
+
+def test_word_package_list_is_read_only_up_to_its_limit(tmp_path, monkeypatch):
+    """Security audit F-12: _rels/.rels was unpacked whole, however big."""
+    monkeypatch.setattr(word_module, "MAX_RELS_BYTES", 100)
+    document = (
+        f"<w:document {W}><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>"
+    )
+    path = tmp_path / "big-rels.docx"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as package:
+        package.writestr("_rels/.rels", "<Relationships>" + " " * 10_000 + "</Relationships>")
+        package.writestr("word/document.xml", document)
+    assert read_file(path).text == "Hello\n"  # too big to read: the usual part is used
+
+
+def test_word_file_built_too_deep(tmp_path):
+    body = "<w:sdt><w:sdtContent>" * 5_000 + "<w:p><w:r><w:t>x</w:t></w:r></w:p>"
+    body += "</w:sdtContent></w:sdt>" * 5_000
+    result = read_file(docx(tmp_path, body))
+    assert not result.readable
+    assert result.note == "the Word file can't be read (it's built too deep or too big)"

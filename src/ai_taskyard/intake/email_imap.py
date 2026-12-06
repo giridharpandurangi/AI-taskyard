@@ -465,25 +465,41 @@ class _HtmlText(HTMLParser):
         }
     )
     HIDDEN = frozenset({"script", "style", "head", "title", "template"})
+    OPEN_LINKS = 10  # links inside links deeper than this are read as plain text
+    LINK_TEXT = 500  # characters of a link's text looked at to see if it shows its address
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.hidden = 0
         self.pre = 0
-        self.links: list[tuple[str, int]] = []  # (href, where its text starts)
+        # Each open link: its address and the start of its text, kept short, so closing a
+        # link never re-reads what came before (nested links cost no more than flat ones).
+        self.links: list[_Link] = []
+        self.deep_links = 0
+
+    def _add(self, text: str) -> None:
+        self.parts.append(text)
+        for link in self.links:
+            if link.size < self.LINK_TEXT:
+                piece = text[: self.LINK_TEXT - link.size]
+                link.shown.append(piece)
+                link.size += len(piece)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in self.HIDDEN:
             self.hidden += 1
         elif tag == "li":
-            self.parts.append("\n- ")
+            self._add("\n- ")
         elif tag in self.BLOCKS:
-            self.parts.append("\n")
+            self._add("\n")
         if tag == "pre":
             self.pre += 1
         if tag == "a":
-            self.links.append((dict(attrs).get("href") or "", len(self.parts)))
+            if len(self.links) < self.OPEN_LINKS:
+                self.links.append(_Link(dict(attrs).get("href") or ""))
+            else:
+                self.deep_links += 1
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
@@ -492,26 +508,42 @@ class _HtmlText(HTMLParser):
         if tag in self.HIDDEN:
             self.hidden = max(0, self.hidden - 1)
         elif tag in self.BLOCKS and tag not in ("br", "li"):
-            self.parts.append("\n")
+            self._add("\n")
         if tag == "pre":
             self.pre = max(0, self.pre - 1)
-        if tag == "a" and self.links:
-            href, start = self.links.pop()
-            shown = "".join(self.parts[start:]).strip()
+        if tag == "a" and self.deep_links:
+            self.deep_links -= 1
+        elif tag == "a" and self.links:
+            link = self.links.pop()
+            href, shown = link.href, "".join(link.shown).strip()
             if (
                 href.startswith(("http://", "https://", "mailto:"))
                 and href.removeprefix("mailto:") not in shown
             ):
-                self.parts.append(f" ({href})")
+                self._add(f" ({href})")
 
     def handle_data(self, data: str) -> None:
         if not self.hidden:
-            self.parts.append(data if self.pre else re.sub(r"\s+", " ", data))
+            self._add(data if self.pre else re.sub(r"\s+", " ", data))
+
+
+class _Link:
+    """An open link in HTML: its address and the start of its text."""
+
+    __slots__ = ("href", "shown", "size")
+
+    def __init__(self, href: str) -> None:
+        self.href = href
+        self.shown: list[str] = []
+        self.size = 0
+
+
+MAX_HTML_CHARS = 20 * MAX_TEXT_CHARS  # HTML read from one email; its text is cut far sooner
 
 
 def html_to_text(html: str) -> str:
     parser = _HtmlText()
-    parser.feed(html)
+    parser.feed(html[:MAX_HTML_CHARS])
     parser.close()
     lines = [line.strip() for line in "".join(parser.parts).splitlines()]
     text = "\n".join(lines)
