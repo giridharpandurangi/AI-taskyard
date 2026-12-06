@@ -19,7 +19,16 @@ from ai_taskyard.intake.email_imap import (
 from ai_taskyard.intake.read import read_file
 from ai_taskyard.models import Task
 from ai_taskyard.store import Store
-from fakeimap import FAILED, FOLDER, LOGIN_ENV, PASSWORD, USER, FakeMailServer, make_email
+from fakeimap import (
+    FAILED,
+    FOLDER,
+    LOGIN_ENV,
+    PASSED,
+    PASSWORD,
+    USER,
+    FakeMailServer,
+    make_email,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -728,3 +737,59 @@ def test_html_to_text():
     assert html_to_text(html) == (
         "First line\nsecond line\n\nA & B <ok>\n\nkeep   these\nspaces\n\nMail you@example.com"
     )
+
+
+# --- the sender check reads only the server's own results (security audit F-04) ---------------
+
+
+def _checked(auth: str, sender: str = "Owner <you@example.com>"):
+    from email.message import EmailMessage
+
+    from ai_taskyard.intake.email_imap import sender_check
+
+    message = EmailMessage()
+    message["Authentication-Results"] = auth
+    message["From"] = sender
+    return sender_check(message)
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        "mx.example.net; spf=softfail smtp.mailfrom=dmarc=pass@attacker.example; dmarc=fail "
+        "(p=NONE) header.from=example.com",
+        'mx.example.net; spf=pass smtp.mailfrom="x;dmarc=pass@attacker.example"; dmarc=fail '
+        "header.from=example.com",
+        "mx.example.net; spf=pass (dmarc=pass) smtp.mailfrom=a@attacker.example; dmarc=fail "
+        "header.from=example.com",
+    ],
+)
+def test_a_dmarc_pass_the_sender_wrote_is_not_read_as_the_servers(auth):
+    check = _checked(auth)
+    assert not check.confirmed
+    assert check.failed
+    assert check.verdicts["dmarc"] == "fail"
+
+
+def test_a_pass_in_an_spf_comment_doesnt_hide_dmarc_none():
+    check = _checked(
+        "mx.example.net; dkim=none; spf=pass (mx.example.net: domain of "
+        "dmarc=pass@attacker.example designates 192.0.2.1 as permitted sender) "
+        "smtp.mailfrom=dmarc=pass@attacker.example; dmarc=none header.from=example.com"
+    )
+    assert not check.confirmed and not check.failed
+    assert check.verdicts == {"dmarc": "none", "dkim": "none", "spf": "pass"}
+
+
+def test_a_dmarc_pass_for_another_domain_doesnt_confirm_the_sender():
+    check = _checked("mx.example.net; dmarc=pass header.from=attacker.example")
+    assert not check.confirmed and not check.failed
+    assert "but for attacker.example, not the From address's domain" in check.note
+    assert not _checked("mx.example.net; dmarc=pass").confirmed  # no domain named at all
+
+
+def test_the_servers_own_pass_confirms_the_sender():
+    assert _checked(PASSED).confirmed
+    assert _checked("mx.example.net; dmarc = pass header.from = Example.COM.").confirmed
+    assert _checked('mx.example.net; dmarc=pass (aligned) header.from="example.com"').confirmed
+    assert not _checked(PASSED, sender="Other <someone@other.example>").confirmed

@@ -548,16 +548,33 @@ def sender_check(message: EmailMessage) -> SenderCheck:
         )
     top = " ".join(str(found[0]).split())
     server = one_line(_shown(top.split(";", 1)[0]))[:60] or "unnamed"
-    verdicts = {}
+    results = _auth_results(top)
+    verdicts: dict[str, str] = {}
     for method in ("dmarc", "dkim", "spf"):
-        match = re.search(rf"\b{method}\s*=\s*([a-z]+)", top, re.IGNORECASE)
-        if match:
-            verdicts[method] = match.group(1).lower()
+        said = [result for name, result, _ in results if name == method]
+        failed = [result for result in said if method == "dmarc" and result in DMARC_FAILED]
+        if said:
+            verdicts[method] = (failed or said)[0]
     shown = ", ".join(f"{method.upper()} {verdict}" for method, verdict in verdicts.items())
     shown = shown or "no DMARC, DKIM or SPF result"
     dmarc = verdicts.get("dmarc", "")
     if dmarc == "pass":
-        return SenderCheck(True, f"the mail server's sender check ({server}): {shown}", verdicts)
+        domain = _sender(message).rpartition("@")[2]
+        passed_for = [
+            props.get("header.from", "").lower().rstrip(".")
+            for name, result, props in results
+            if name == "dmarc" and result == "pass"
+        ]
+        note = f"the mail server's sender check ({server}): {shown}"
+        if domain and domain in passed_for:
+            return SenderCheck(True, note, verdicts)
+        checked = ", ".join(_shown(d) for d in passed_for if d) or "no domain it names"
+        return SenderCheck(
+            False,
+            f"{note}, but for {checked}, not the From address's domain, so the From address "
+            "isn't confirmed",
+            verdicts,
+        )
     if dmarc in DMARC_FAILED:
         note = (
             f"the mail server's sender check FAILED ({server}): {shown}. This email may not be "
@@ -569,6 +586,66 @@ def sender_check(message: EmailMessage) -> SenderCheck:
             "address isn't confirmed"
         )
     return SenderCheck(False, note, verdicts)
+
+
+_QUOTED = "\0"  # marks a word that was quoted text in the header, which is never a result
+
+
+def _auth_results(header: str) -> list[tuple[str, str, dict[str, str]]]:
+    """The results in an Authentication-Results header, read the way RFC 8601 lays it out:
+    `server; method=result property=value ...; method=result ...`. Each is (method, result,
+    properties). Comments in brackets are dropped and quoted text is kept as one word, so
+    words inside them (an address the sender chose, say) are never read as a result."""
+    clauses: list[list[str]] = [[]]
+    word = ""
+    depth = 0
+    quoted = escaped = False
+    for char in header:
+        if escaped:
+            word += "" if depth else char
+            escaped = False
+        elif char == "\\" and (quoted or depth):
+            escaped = True
+        elif depth:
+            depth += {"(": 1, ")": -1}.get(char, 0)
+        elif quoted:
+            quoted = char != '"'
+            word += char if quoted else ""
+        elif char == '"':
+            quoted = True
+            word = word or _QUOTED
+        elif char in "(;" or char.isspace():
+            if word:
+                clauses[-1].append(word)
+                word = ""
+            if char == "(":
+                depth = 1
+            elif char == ";":
+                clauses.append([])
+        else:
+            word += char
+    if word:
+        clauses[-1].append(word)
+    results = []
+    for words in clauses[1:]:  # the first is the server's name
+        joined: list[str] = []  # "dmarc = pass" is "dmarc=pass"
+        for item in words:
+            if joined and (item.startswith("=") or joined[-1].endswith("=")):
+                joined[-1] += item
+            else:
+                joined.append(item)
+        if not joined or joined[0].startswith(_QUOTED):
+            continue
+        method, equals, result = joined[0].partition("=")
+        if not equals or not re.fullmatch(r"[a-z]+", result.lower()):
+            continue  # "none", or not a result
+        props = {}
+        for item in joined[1:]:
+            key, equals, value = item.partition("=")
+            if equals and not key.startswith(_QUOTED):
+                props[key.lower()] = value.replace(_QUOTED, "")
+        results.append((method.split("/", 1)[0].strip().lower(), result.lower(), props))
+    return results
 
 
 def _sender(headers: EmailMessage) -> str:
