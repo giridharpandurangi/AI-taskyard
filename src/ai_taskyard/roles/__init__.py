@@ -32,6 +32,7 @@ class ActiveRun:
     stop_reason: str | None = None
     stop_detail: str = ""
     start_head: str = ""  # the worker's branch when it started, to see if it committed
+    repo: Path | None = None  # the project repository, for git in a worker's worktree
 
 
 def read_task(store: Store, task_id: str) -> Task:

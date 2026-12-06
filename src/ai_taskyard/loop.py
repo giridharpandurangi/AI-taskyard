@@ -1048,7 +1048,7 @@ class Engine:
             self.store.save_work(work)
         else:  # the children built on this task's earlier work, so the branch moves forward
             work = ensure_worktree(self.store, project, row.id)
-            fast_forward(work.worktree, head)
+            fast_forward(project.path, work.worktree, head)
         parts = [
             f"# Report for {row.id}",
             "",

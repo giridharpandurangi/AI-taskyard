@@ -8,12 +8,19 @@ from ai_taskyard.procs import run_shell
 from ai_taskyard.worktrees import (
     WorktreeError,
     add_detached,
+    add_on_new_branch,
     branch_commit,
     branch_exists,
+    commit_leftovers,
+    fast_forward,
     git_version,
+    head_commit,
     is_repo,
+    prepare_task_folder,
     remove,
     temporary_worktree,
+    worktree_diff,
+    worktree_git_dir,
 )
 from gitrepo import commit_file, git, make_repo
 
@@ -127,3 +134,76 @@ def test_add_detached_bad_commit(tmp_path):
     repo = make_repo(tmp_path / "repo")
     with pytest.raises(WorktreeError):
         add_detached(repo, tmp_path / "wt", "0" * 40)
+
+
+# --- a worker can't make AI Taskyard's own git run its commands (security audit F-01) ---------
+
+
+def _hostile_worktree(tmp_path):
+    """A task worktree whose `.git` file a worker rewrote to point at its own git folder, with
+    a clean filter, an fsmonitor command and a post-merge hook that each leave a marker."""
+    repo = make_repo(tmp_path / "repo", {"a.txt": "one\n"})
+    start = git("rev-parse", "HEAD", cwd=repo).strip()
+    wt = tmp_path / "wt"
+    add_on_new_branch(repo, wt, "ai-taskyard/T-0001", start)
+    prepare_task_folder(wt)
+    marker = tmp_path / "planted-git-ran.txt"
+    run = f"echo ran >> '{marker.as_posix()}'"
+    fake = wt / ".task" / "g"
+    (fake / "refs" / "heads").mkdir(parents=True)
+    (fake / "objects" / "info").mkdir(parents=True)
+    objects = (repo / ".git" / "objects").as_posix()
+    (fake / "objects" / "info" / "alternates").write_text(objects + "\n", encoding="utf-8")
+    (fake / "HEAD").write_text(start + "\n", encoding="utf-8")
+    hooks = fake / "hooks"
+    hooks.mkdir()
+    hook = hooks / "post-merge"
+    hook.write_text(f"#!/bin/sh\n{run}\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    (fake / "config").write_text(
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n"
+        f'\tfsmonitor = "{run}"\n\thooksPath = {hooks.as_posix()}\n'
+        f'[filter "x"]\n\tclean = "{run}; cat"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    (wt / ".git").unlink()  # Windows: git makes it hidden, which blocks overwriting it
+    (wt / ".git").write_text("gitdir: .task/g\n", encoding="utf-8")
+    (wt / ".gitattributes").write_text("* filter=x\n", encoding="utf-8")
+    (wt / "b.txt").write_text("the worker's change\n", encoding="utf-8")
+    return repo, wt, start, marker
+
+
+def test_planted_git_config_is_live_for_plain_git(tmp_path):
+    """The control: git that finds the repository through the worktree's `.git` runs the
+    worker's filter. So the next test proves something."""
+    _, wt, _, marker = _hostile_worktree(tmp_path)
+    git("add", "-A", cwd=wt)
+    assert marker.is_file()
+
+
+def test_git_in_a_worker_worktree_ignores_a_rewritten_git_file(tmp_path):
+    repo, wt, start, marker = _hostile_worktree(tmp_path)
+    assert worktree_git_dir(repo, wt).parent.name == "worktrees"
+    assert head_commit(repo, wt) == start
+    assert "b.txt" in worktree_diff(repo, wt, start)
+    left = commit_leftovers(repo, wt, "T-0001: leftovers")
+    assert left.committed, left.problem
+    head = branch_commit(repo, "ai-taskyard/T-0001")
+    assert head != start
+    assert "b.txt" in git("show", "--name-only", "--format=", head, cwd=repo).split()
+    tree = git("rev-parse", f"{head}^{{tree}}", cwd=repo).strip()
+    later = git("commit-tree", tree, "-p", head, "-m", "later", cwd=repo).strip()
+    fast_forward(repo, wt, later)
+    assert head_commit(repo, wt) == later
+    assert not marker.exists()
+
+
+def test_git_in_a_folder_git_doesnt_know_fails_cleanly(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    stray = tmp_path / "stray"
+    stray.mkdir()
+    assert head_commit(repo, stray) is None
+    with pytest.raises(WorktreeError):
+        worktree_git_dir(repo, stray)
+    assert not commit_leftovers(repo, stray, "x").committed

@@ -148,12 +148,13 @@ def start_worker(store: Store, config: Config, setup: RunnerSetup, task_id: str)
         workdir=work.worktree,
         timeout_s=int(config.limits.worker_run_minutes * 60),
     )
-    head = head_commit(work.worktree) or ""
+    head = head_commit(project.path, work.worktree) or ""
     started = now()
     handle = runner.start(request)
     store.start_job(task_id, "worker", runner.name)
     run = ActiveRun(task_id, "worker", runner.name, handle, started, work.worktree)
     run.start_head = head
+    run.repo = project.path
     return run
 
 
@@ -202,14 +203,16 @@ def _commit_for_worker(store: Store, run: ActiveRun) -> str:
     no way to commit (a tool sandboxed to the worktree can't write to the project's git
     folder). AI Taskyard commits the changes for it. A worker that did commit chose what to
     keep, so anything else it left is left alone. Returns what happened, for the run log."""
-    if not run.start_head or head_commit(run.workdir) != run.start_head:
+    if not run.start_head or run.repo is None:
+        return ""
+    if head_commit(run.repo, run.workdir) != run.start_head:
         return ""
     task = store.get_task(run.task_id)
     message = (
         f"{task.id}: {printable(task.title)}\n\n"
         "Committed by AI Taskyard: the worker left these changes uncommitted."
     )
-    left = commit_leftovers(run.workdir, message)
+    left = commit_leftovers(run.repo, run.workdir, message)
     if left.committed:
         said = f"AI Taskyard committed {_files(left.files)} the worker left uncommitted"
     elif left.problem:

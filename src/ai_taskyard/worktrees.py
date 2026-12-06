@@ -80,9 +80,15 @@ def is_ancestor(repo: Path, ancestor: str, commit: str) -> bool:
     return git(["merge-base", "--is-ancestor", ancestor, commit], cwd=repo).ok
 
 
-def fast_forward(worktree: Path, commit: str) -> None:
-    """Move the worktree's branch forward to `commit`, which must build on it."""
-    result = git(["merge", "--ff-only", "--quiet", commit], cwd=worktree, timeout_s=600)
+def fast_forward(repo: Path, worktree: Path, commit: str) -> None:
+    """Move the worktree's branch forward to `commit`, which must build on it. Git hooks
+    don't run."""
+    with _no_hooks() as off:
+        result = git(
+            [*in_worktree(repo, worktree), *off, "merge", "--ff-only", "--quiet", commit],
+            cwd=worktree,
+            timeout_s=600,
+        )
     if not result.ok:
         raise WorktreeError(f"couldn't move {worktree} forward: {result.stderr.strip()}")
 
@@ -158,9 +164,54 @@ def delete_branch(repo: Path, branch: str) -> None:
         raise WorktreeError(f"couldn't delete branch {branch}: {result.stderr.strip()}")
 
 
-def head_commit(worktree: Path) -> str | None:
-    result = git(["rev-parse", "HEAD"], cwd=worktree)
+def head_commit(repo: Path, worktree: Path) -> str | None:
+    try:
+        pinned = in_worktree(repo, worktree)
+    except WorktreeError:
+        return None
+    result = git([*pinned, "rev-parse", "HEAD"], cwd=worktree)
     return result.stdout.strip() if result.ok else None
+
+
+def worktree_git_dir(repo: Path, worktree: Path) -> Path:
+    """git's own folder for the linked worktree at `worktree` (`.git/worktrees/<name>` in the
+    project), found through the project repository. Never through the worktree's `.git` file:
+    a worker can rewrite that, and git would then use a config, filters and hooks of the
+    worker's choosing, run by AI Taskyard outside the AI tool's sandbox."""
+    found = git(["rev-parse", "--git-common-dir"], cwd=repo)
+    if not found.ok or not found.stdout.strip():
+        raise WorktreeError(f"couldn't find the git folder of {repo}: {found.stderr.strip()}")
+    common = Path(found.stdout.strip())
+    if not common.is_absolute():
+        common = repo / common
+    records = common / "worktrees"
+    for admin in sorted(records.iterdir()) if records.is_dir() else []:
+        try:
+            recorded = (admin / "gitdir").read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if recorded and _same(Path(recorded).parent, worktree):
+            return admin
+    raise WorktreeError(f"{repo} has no record of a worktree at {worktree}")
+
+
+def in_worktree(repo: Path, worktree: Path) -> list[str]:
+    """git options for working in a task's worktree: the git folder is pinned to the one
+    the project repository recorded (see `worktree_git_dir`), and fsmonitor is off."""
+    admin = worktree_git_dir(repo, worktree)
+    return [
+        f"--git-dir={admin}",
+        f"--work-tree={worktree}",
+        "-c",
+        "core.fsmonitor=false",
+    ]
+
+
+@contextlib.contextmanager
+def _no_hooks() -> Iterator[list[str]]:
+    """git options that point the hooks folder at an empty one, so no git hook runs."""
+    with tempfile.TemporaryDirectory(prefix="ai-taskyard-no-hooks-") as empty:
+        yield ["-c", f"core.hooksPath={empty}"]
 
 
 MAX_LEFTOVER_FILES = 1000  # more than this left uncommitted is a mess, not work to keep
@@ -176,11 +227,15 @@ class Leftovers:
     problem: str = ""
 
 
-def commit_leftovers(worktree: Path, message: str) -> Leftovers:
+def commit_leftovers(repo: Path, worktree: Path, message: str) -> Leftovers:
     """Commit everything git doesn't ignore in a worktree, for a worker that couldn't commit
-    (some tools keep the git folder read-only). The project's git hooks don't run and the commit
-    isn't signed, so nothing a worker planted runs and nothing waits for a passphrase."""
-    safe = ["-c", "core.fsmonitor=false"]
+    (some tools keep the git folder read-only). The project's git hooks don't run, the commit
+    isn't signed, and git uses the project's own git folder, not one the worker's `.git` file
+    points at, so nothing a worker planted runs and nothing waits for a passphrase."""
+    try:
+        safe = in_worktree(repo, worktree)
+    except WorktreeError as exc:
+        return Leftovers(0, False, str(exc))
     status = git([*safe, "status", "--porcelain", "--untracked-files=all"], cwd=worktree)
     if not status.ok:
         return Leftovers(0, False, status.stderr.strip() or "git status failed")
@@ -194,16 +249,15 @@ def commit_leftovers(worktree: Path, message: str) -> Leftovers:
         return Leftovers(files, False, added.stderr.strip() or "git add failed")
     identity: list[str] = []
     name, email = FALLBACK_IDENTITY
-    if not git(["config", "user.name"], cwd=worktree).ok:
+    if not git([*safe, "config", "user.name"], cwd=worktree).ok:
         identity += ["-c", f"user.name={name}"]
-    if not git(["config", "user.email"], cwd=worktree).ok:
+    if not git([*safe, "config", "user.email"], cwd=worktree).ok:
         identity += ["-c", f"user.email={email}"]
-    with tempfile.TemporaryDirectory(prefix="ai-taskyard-no-hooks-") as no_hooks:
+    with _no_hooks() as off:
         committed = git(
             [
                 *safe,
-                "-c",
-                f"core.hooksPath={no_hooks}",
+                *off,
                 "-c",
                 "commit.gpgsign=false",
                 *identity,
@@ -282,11 +336,15 @@ def diff_text(repo: Path, base: str, head: str, limit: int = 60_000) -> str:
     return _diff(repo, [base, head], limit)
 
 
-def worktree_diff(worktree: Path, base: str, limit: int = 60_000) -> str:
+def worktree_diff(repo: Path, worktree: Path, base: str, limit: int = 60_000) -> str:
     """What has changed in a worktree since `base`, committed or not, cut to `limit`
     characters. New files not yet added to git are listed by name."""
-    text = _diff(worktree, [base], limit)
-    new = git(["ls-files", "--others", "--exclude-standard"], cwd=worktree)
+    try:
+        pinned = in_worktree(repo, worktree)
+    except WorktreeError as exc:
+        return f"(couldn't read the worktree: {exc})"
+    text = _diff(worktree, [base], limit, pinned)
+    new = git([*pinned, "ls-files", "--others", "--exclude-standard"], cwd=worktree)
     names = [name for name in new.stdout.splitlines() if name.strip()]
     if names:
         shown = names[:50] + ([f"... and {len(names) - 50} more"] if len(names) > 50 else [])
@@ -294,9 +352,10 @@ def worktree_diff(worktree: Path, base: str, limit: int = 60_000) -> str:
     return text
 
 
-def _diff(cwd: Path, revisions: list[str], limit: int) -> str:
-    stat = git(["diff", "--stat", "--no-color", *revisions], cwd=cwd)
-    full = git(["diff", "--no-color", "--no-ext-diff", *revisions], cwd=cwd, timeout_s=600)
+def _diff(cwd: Path, revisions: list[str], limit: int, options: list[str] | None = None) -> str:
+    plain = [*(options or []), "diff", "--no-color", "--no-ext-diff", "--no-textconv"]
+    stat = git([*plain, "--stat", *revisions], cwd=cwd)
+    full = git([*plain, *revisions], cwd=cwd, timeout_s=600)
     text = stat.stdout.rstrip() + "\n\n" + full.stdout
     if len(text) > limit:
         text = text[:limit] + f"\n\n[... diff cut here: {len(text) - limit} more characters ...]"

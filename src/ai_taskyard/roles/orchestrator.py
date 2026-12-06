@@ -459,7 +459,7 @@ def _work_so_far(store: Store, project: Project, task_id: str, live: bool) -> li
                 lines += block(f"WORK OF THE CHILD TASKS BEFORE IT {task_id}", text)
         return lines
     if live and work.worktree.is_dir():
-        diff = worktree_diff(work.worktree, work.base_commit, DIFF_LIMIT)
+        diff = worktree_diff(project.path, work.worktree, work.base_commit, DIFF_LIMIT)
         progress = work.worktree / TASK_FOLDER / "progress.md"
     else:
         head = branch_commit(project.path, work.branch) or work.base_commit
