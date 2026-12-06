@@ -304,12 +304,13 @@ def path_matches(path: str, rule: str) -> bool:
     or folder of that name anywhere, and a rule that starts with a slash or has one in the middle
     ("/Makefile", "deploy/*.yml") is matched from the project root. A match on a folder covers
     everything in it. `*` may match across folders, so a rule errs on the side of matching.
+    Letter case doesn't matter: on macOS and Windows `.Gemini/` and `.gemini/` are one folder.
     """
-    rule = rule.strip().replace("\\", "/").removeprefix("./")
+    rule = rule.strip().replace("\\", "/").removeprefix("./").casefold()
     body = rule.strip("/")
     if not body:
         return False
-    parts = PurePosixPath(path).parts
+    parts = PurePosixPath(path.casefold()).parts
     # What the rule may name: the folders the file is in, and the file itself unless the rule
     # ends in a slash (a folder only).
     names = parts[:-1] if rule.endswith("/") else parts

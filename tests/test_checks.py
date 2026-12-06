@@ -170,6 +170,15 @@ def test_list_items():
         ("src/a.lock", "*.lock", True),
         (".ci/build.yml", "./.ci/", True),
         ("src/x", "", False),
+        # Letter case doesn't matter: on macOS and Windows these open as the named folder or
+        # file (security audit F-05).
+        (".Gemini/settings.json", ".gemini/", True),
+        (".CODEX/config.toml", ".codex/", True),
+        ("agents.md", "AGENTS.md", True),
+        ("Claude.md", "CLAUDE.md", True),
+        ("Deploy/prod.yml", "deploy/", True),
+        ("App/SECRETS/a.txt", "secrets/", True),
+        ("MAKEFILE", "/Makefile", True),
     ],
 )
 def test_path_matches(path, rule, matches):
