@@ -34,7 +34,12 @@ from ai_taskyard.runners import RunnerSetup
 from ai_taskyard.runners.base import FailureKind, Runner, RunRequest
 from ai_taskyard.store import Store, TaskWork, now
 from ai_taskyard.taskwork import ensure_worktree
-from ai_taskyard.worktrees import TASK_FOLDER, commit_leftovers, head_commit
+from ai_taskyard.worktrees import (
+    TASK_FOLDER,
+    commit_leftovers,
+    head_commit,
+    read_from_task_folder,
+)
 
 # What the worker leaves in `.task/`, copied into the task folder after each run.
 WORKER_FILES = ("progress.md", "report.md", "questions.md")
@@ -170,18 +175,16 @@ class WorkerOutcome:
 
 def finish_worker(store: Store, run: ActiveRun) -> WorkerOutcome:
     """Record the run, copy the worker's files into the task folder, and say how it went."""
-    folder = run.workdir / TASK_FOLDER
-    asked = folder / QUESTIONS_FILE
-    has_questions = asked.is_file() and bool(asked.read_text(encoding="utf-8").strip())
+    has_questions = bool((read_from_task_folder(run.workdir, QUESTIONS_FILE) or "").strip())
     # A run that stopped to ask isn't one of the worker's attempts (SPEC.md 6.5).
     result, log = finish_run(store, run, FailureKind.QUESTIONS if has_questions else None)
     task_dir = store.task_dir(run.task_id)
     questions = ""
     for name in WORKER_FILES:
-        source = folder / name
-        if not source.is_file():
+        left = read_from_task_folder(run.workdir, name)
+        if left is None:
             continue
-        text = printable(redact(source.read_text(encoding="utf-8", errors="replace")))
+        text = printable(redact(left))
         if name == QUESTIONS_FILE:
             questions = text.strip()
             if questions:

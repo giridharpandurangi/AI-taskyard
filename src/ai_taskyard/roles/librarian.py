@@ -59,12 +59,12 @@ from ai_taskyard.runners import RunnerSetup
 from ai_taskyard.runners.base import RunRequest, RunResult
 from ai_taskyard.store import LearningItem, Store, now
 from ai_taskyard.worktrees import (
-    TASK_FOLDER,
     WorktreeError,
     add_detached,
     branch_commit,
     diff_text,
     prepare_task_folder,
+    read_from_task_folder,
     remove,
 )
 
@@ -164,8 +164,7 @@ def finish_learning(store: Store, config: Config, lrun: LearningRun) -> Learning
     """Record the run, use its answer, and remove its copy of the code."""
     result, _ = finish_run(store, lrun.run, job=False)
     name = FACTS_JSON if lrun.kind == LIBRARIAN else CHECK_JSON
-    answer = lrun.run.workdir / TASK_FOLDER / name
-    text = answer.read_text(encoding="utf-8", errors="replace") if answer.is_file() else ""
+    text = read_from_task_folder(lrun.run.workdir, name) or ""
     with contextlib.suppress(WorktreeError):
         remove(lrun.project.path, lrun.run.workdir)
     outcome = LearningOutcome(result)

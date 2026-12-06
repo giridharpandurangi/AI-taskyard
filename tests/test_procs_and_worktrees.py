@@ -1,3 +1,4 @@
+import os
 import sys
 import threading
 import time
@@ -17,10 +18,12 @@ from ai_taskyard.worktrees import (
     head_commit,
     is_repo,
     prepare_task_folder,
+    read_from_task_folder,
     remove,
     temporary_worktree,
     worktree_diff,
     worktree_git_dir,
+    write_to_task_folder,
 )
 from gitrepo import commit_file, git, make_repo
 
@@ -256,3 +259,103 @@ def test_email_settings_name_the_variables_to_hide(tmp_path, monkeypatch, hidden
     assert "SHOP_MAIL_PW" not in {name.upper() for name in env}
     assert env["EXAMPLE_API_URL"] == "http://example.invalid"
     assert env["EXTRA"] == "1"
+
+
+# --- links a worker leaves in .task/ are never followed (security audit F-08) -----------------
+
+
+def _symlink(link, target, is_dir=False):
+    try:
+        os.symlink(target, link, target_is_directory=is_dir)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system doesn't let tests make symbolic links")
+
+
+def _outside(tmp_path, name="operator-file.txt", text="the operator's own file\n"):
+    path = tmp_path / "outside" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_task_folder_links_are_removed_not_written_through(tmp_path):
+    wt = tmp_path / "wt"
+    (wt / ".task").mkdir(parents=True)
+    outside = _outside(tmp_path)
+    _symlink(wt / ".task" / ".gitignore", outside)
+    _symlink(wt / ".task" / "report.md", outside)
+    prepare_task_folder(wt)
+    assert outside.read_text(encoding="utf-8") == "the operator's own file\n"
+    assert not (wt / ".task" / ".gitignore").is_symlink()
+    assert (wt / ".task" / ".gitignore").read_text(encoding="utf-8") == "*\n"
+    assert not (wt / ".task" / "report.md").exists()
+
+
+def test_a_task_folder_that_is_a_link_is_replaced(tmp_path):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    elsewhere = tmp_path / "outside"
+    elsewhere.mkdir()
+    _symlink(wt / ".task", elsewhere, is_dir=True)
+    folder = prepare_task_folder(wt)
+    assert not folder.is_symlink() and folder.is_dir()
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_reading_task_files_refuses_hard_links(tmp_path):
+    wt = tmp_path / "wt"
+    folder = prepare_task_folder(wt)
+    secret = _outside(tmp_path, text="secret the worker can't read\n")
+    os.link(secret, folder / "progress.md")  # a hard link: no special rights needed
+    assert read_from_task_folder(wt, "progress.md") is None
+    (folder / "report.md").write_bytes(b"done\r\nall of it\n")
+    assert read_from_task_folder(wt, "report.md") == "done\nall of it\n"
+    assert read_from_task_folder(wt, "missing.md") is None
+    prepare_task_folder(wt)  # and a hard link left there is removed
+    assert not (folder / "progress.md").exists()
+    assert secret.read_text(encoding="utf-8") == "secret the worker can't read\n"
+
+
+def test_reading_task_files_never_follows_symlinks(tmp_path):
+    wt = tmp_path / "wt"
+    folder = prepare_task_folder(wt)
+    secret = _outside(tmp_path, text="secret the worker can't read\n")
+    _symlink(folder / "questions.md", secret)
+    assert read_from_task_folder(wt, "questions.md") is None
+
+
+def test_reading_through_a_linked_subfolder_is_refused(tmp_path):
+    wt = tmp_path / "wt"
+    folder = prepare_task_folder(wt)
+    elsewhere = tmp_path / "outside"
+    elsewhere.mkdir()
+    (elsewhere / "T-0001.md").write_text("decision: done\n", encoding="utf-8")
+    _symlink(folder / "decisions", elsewhere, is_dir=True)
+    assert read_from_task_folder(wt, "decisions/T-0001.md") is None
+    if os.name == "nt":
+        os.rmdir(folder / "decisions")  # a link to a folder, on Windows
+    else:
+        (folder / "decisions").unlink()
+    (folder / "decisions").mkdir()
+    (folder / "decisions" / "T-0001.md").write_text("decision: done\n", encoding="utf-8")
+    assert read_from_task_folder(wt, "decisions/T-0001.md") == "decision: done\n"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+def test_a_named_pipe_in_the_task_folder_doesnt_block_reading(tmp_path):
+    wt = tmp_path / "wt"
+    folder = prepare_task_folder(wt)
+    os.mkfifo(folder / "report.md")
+    assert read_from_task_folder(wt, "report.md") is None
+
+
+def test_writing_a_task_file_replaces_a_link(tmp_path):
+    wt = tmp_path / "wt"
+    folder = prepare_task_folder(wt)
+    outside = _outside(tmp_path)
+    _symlink(folder / "report.md", outside)
+    write_to_task_folder(wt, "report.md", "# Report\n")
+    assert outside.read_text(encoding="utf-8") == "the operator's own file\n"
+    assert not (folder / "report.md").is_symlink()
+    assert (folder / "report.md").read_text(encoding="utf-8") == "# Report\n"
+    assert [p.name for p in folder.iterdir() if p.name.startswith(".new-")] == []

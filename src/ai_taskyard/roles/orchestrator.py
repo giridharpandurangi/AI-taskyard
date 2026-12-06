@@ -45,18 +45,19 @@ from ai_taskyard.roles import (
     file_block,
     quoted,
     read_task,
+    text_block,
     write_log,
 )
 from ai_taskyard.runners import RunnerConfigError, RunnerSetup
 from ai_taskyard.runners.base import FailureKind, RunRequest, RunResult
 from ai_taskyard.store import Store, now
 from ai_taskyard.worktrees import (
-    TASK_FOLDER,
     WorktreeError,
     add_detached,
     branch_commit,
     diff_text,
     prepare_task_folder,
+    read_from_task_folder,
     remove,
     worktree_diff,
 )
@@ -156,10 +157,9 @@ def finish_orchestrator(store: Store, call: OrchestratorCall) -> CallOutcome:
     if not result.ok:
         outcome.problem = describe_failure(result, run.stop_detail)
     else:
-        folder = run.workdir / TASK_FOLDER / DECISIONS_FOLDER
         for group in call.groups:
-            path = folder / f"{group.task_id}.md"
-            text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+            name = f"{DECISIONS_FOLDER}/{group.task_id}.md"
+            text = read_from_task_folder(run.workdir, name) or ""
             decision, problem = read_decision(text, group.mode)
             if decision is None:
                 outcome.problems[group.task_id] = problem
@@ -460,11 +460,12 @@ def _work_so_far(store: Store, project: Project, task_id: str, live: bool) -> li
         return lines
     if live and work.worktree.is_dir():
         diff = worktree_diff(project.path, work.worktree, work.base_commit, DIFF_LIMIT)
-        progress = work.worktree / TASK_FOLDER / "progress.md"
+        progress = read_from_task_folder(work.worktree, "progress.md") or ""
+        lines += text_block("THE WORKER'S PROGRESS NOTES", task_id, progress)
     else:
         head = branch_commit(project.path, work.branch) or work.base_commit
         diff = diff_text(project.path, work.base_commit, head, DIFF_LIMIT)
-        progress = store.task_dir(task_id) / "progress.md"
-    lines += file_block("THE WORKER'S PROGRESS NOTES", task_id, progress)
+        progress_file = store.task_dir(task_id) / "progress.md"
+        lines += file_block("THE WORKER'S PROGRESS NOTES", task_id, progress_file)
     lines += block(f"CHANGE SO FAR on {work.branch} {task_id}", diff.strip() or "(nothing yet)")
     return lines

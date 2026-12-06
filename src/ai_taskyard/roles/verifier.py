@@ -28,11 +28,11 @@ from ai_taskyard.runners import RunnerSetup
 from ai_taskyard.runners.base import RunRequest
 from ai_taskyard.store import Store, TaskWork, now
 from ai_taskyard.worktrees import (
-    TASK_FOLDER,
     WorktreeError,
     add_detached,
     diff_text,
     prepare_task_folder,
+    read_from_task_folder,
     remove,
 )
 
@@ -135,10 +135,9 @@ class VerifierOutcome:
 def finish_verifier(store: Store, config: Config, vrun: VerifierRun) -> VerifierOutcome:
     """Record the run, read its verdict, save it as verdict-N.json, and remove the worktree."""
     result, log = finish_run(store, vrun.run)
-    verdict_path = vrun.run.workdir / TASK_FOLDER / VERDICT_FILE
     text = ""
-    if result.ok and verdict_path.is_file():  # a run that failed has no verdict to trust
-        text = verdict_path.read_text(encoding="utf-8", errors="replace")
+    if result.ok:  # a run that failed has no verdict to trust
+        text = read_from_task_folder(vrun.run.workdir, VERDICT_FILE) or ""
     project = config.projects[store.get_task(vrun.run.task_id).project]
     with contextlib.suppress(WorktreeError):  # the verdict is read; its changes are thrown away
         remove(project.path, vrun.run.workdir)

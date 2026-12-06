@@ -100,7 +100,6 @@ from ai_taskyard.taskwork import (
 )
 from ai_taskyard.watcher import CHECKIN_EVERY_S, Watch
 from ai_taskyard.worktrees import (
-    TASK_FOLDER,
     WorktreeError,
     add_detached,
     add_on_new_branch,
@@ -109,7 +108,9 @@ from ai_taskyard.worktrees import (
     git,
     is_ancestor,
     prepare_task_folder,
+    read_from_task_folder,
     remove,
+    write_to_task_folder,
 )
 
 # States in which a task holds one of the `max_workers` slots. A task leaves the queue only
@@ -1059,8 +1060,8 @@ class Engine:
             report = read_task_file(self.store, child.id, "report.md").strip()
             parts += ["", f"## {child.id}: {child.title}", "", report or "(no report)"]
         text = "\n".join(parts) + "\n"
-        folder = prepare_task_folder(work.worktree)
-        (folder / "report.md").write_text(text, encoding="utf-8", newline="\n")
+        prepare_task_folder(work.worktree)
+        write_to_task_folder(work.worktree, "report.md", text)
         (self.store.task_dir(row.id) / "report.md").write_text(text, encoding="utf-8", newline="\n")
         self._move(
             row.id,
@@ -1147,10 +1148,7 @@ class Engine:
             self._to_you(row.id, f"branch {work.branch} is gone")
             return
         round_ = self.store.latest_round(row.id) + 1
-        report = work.worktree / TASK_FOLDER / "report.md"
-        report_text = (
-            report.read_text(encoding="utf-8", errors="replace") if report.is_file() else ""
-        )
+        report_text = read_from_task_folder(work.worktree, "report.md") or ""
         evidence = evidence_check(project, work.base_commit, head, report_text)
         if evidence.high_risk_paths and row.risk != "high":
             reason = high_risk_reason(evidence.high_risk_paths)
@@ -1226,10 +1224,8 @@ class Engine:
 
     def _close(self, row: TaskRow) -> None:
         work = self.store.get_work(row.id)
-        questions = work.worktree / TASK_FOLDER / "questions.md" if work else None
-        open_questions = bool(
-            questions and questions.is_file() and questions.read_text(encoding="utf-8").strip()
-        )
+        questions = read_from_task_folder(work.worktree, "questions.md") if work else None
+        open_questions = bool((questions or "").strip())
         missing = close_check(self.store, row.id, open_questions)
         if missing:
             self._move(row.id, missing[0].back_to, f"close check: {missing[0].what}")

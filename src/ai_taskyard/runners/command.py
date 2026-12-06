@@ -36,6 +36,7 @@ from ai_taskyard.runners.base import (
     RunResult,
     find_pattern,
 )
+from ai_taskyard.worktrees import write_to_task_folder
 
 PROMPT_MODES = ("stdin", "arg", "file")
 VERSION_TIMEOUT_S = 30
@@ -151,9 +152,9 @@ class CommandRunner:
             return [program, *args], request.prompt
         if mode == "arg":
             return [program, *_place(args, "{prompt}", request.prompt)], None
-        prompt_file = request.workdir / ".task" / f"prompt-{request.role}.md"
-        prompt_file.parent.mkdir(parents=True, exist_ok=True)
-        prompt_file.write_text(request.prompt, encoding="utf-8", newline="\n")
+        prompt_file = write_to_task_folder(
+            request.workdir, f"prompt-{request.role}.md", request.prompt
+        )
         return [program, *_place(args, "{prompt_file}", str(prompt_file))], None
 
 

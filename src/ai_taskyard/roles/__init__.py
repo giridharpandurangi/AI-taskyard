@@ -57,7 +57,12 @@ def file_block(label: str, task_id: str, path: Path, whole: bool = False) -> lis
     """A task file for a prompt, secrets hidden; nothing if it's missing or empty."""
     if not path.is_file():
         return []
-    text = printable(redact(path.read_text(encoding="utf-8", errors="replace"))).strip()
+    return text_block(label, task_id, path.read_text(encoding="utf-8", errors="replace"), whole)
+
+
+def text_block(label: str, task_id: str, text: str, whole: bool = False) -> list[str]:
+    """Text for a prompt, secrets hidden; nothing if it's empty."""
+    text = printable(redact(text)).strip()
     if not text:
         return []
     if not whole and len(text) > TEXT_LIMIT:

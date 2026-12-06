@@ -8,12 +8,13 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ai_taskyard.procs import child_env
 
@@ -277,12 +278,100 @@ def commit_leftovers(repo: Path, worktree: Path, message: str) -> Leftovers:
     return Leftovers(files, True)
 
 
+# `.task/` sits in a folder an AI tool can write to, but AI Taskyard reads and writes it from
+# outside the tool's sandbox. So a link there, which could point anywhere, is never followed:
+# `.task` must be a real folder, links in it are removed, files are read only if they are plain
+# files with no other name (no hard link), and files are written by putting a new file in place.
+
+
 def prepare_task_folder(worktree: Path) -> Path:
-    """The `.task/` folder in a worktree, with a .gitignore so git never sees it."""
-    folder = worktree / TASK_FOLDER
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / ".gitignore").write_text("*\n", encoding="utf-8", newline="\n")
+    """The `.task/` folder in a worktree, with a .gitignore so git never sees it. Links left in
+    it, and files with another name elsewhere (hard links), are removed."""
+    folder = _task_folder(worktree)
+    for entry in folder.iterdir():
+        try:
+            info = entry.lstat()
+        except OSError:
+            continue
+        hard_link = stat.S_ISREG(info.st_mode) and info.st_nlink > 1
+        if stat.S_ISLNK(info.st_mode) or entry.is_junction() or hard_link:
+            _remove_link(entry)
+    write_to_task_folder(worktree, ".gitignore", "*\n")
     return folder
+
+
+def read_from_task_folder(worktree: Path, name: str) -> str | None:
+    """The text of `.task/<name>` in a worktree or a checkout (`name` may be in a subfolder:
+    "decisions/T-0001.md"), or None if it's missing or isn't a plain file of its own."""
+    path = worktree / TASK_FOLDER
+    *folders, leaf = PurePosixPath(name).parts
+    for part in folders:
+        if not _real_folder(path):
+            return None
+        path = path / part
+    if not _real_folder(path):
+        return None
+    path = path / leaf
+    try:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        handle = os.open(path, flags)
+    except OSError:
+        return None
+    with os.fdopen(handle, "rb") as file:
+        after = os.fstat(file.fileno())
+        if not stat.S_ISREG(after.st_mode) or after.st_ino != before.st_ino:
+            return None
+        data = file.read()
+    text = data.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def write_to_task_folder(worktree: Path, name: str, text: str) -> Path:
+    """Write `.task/<name>` in a worktree: a new file takes the name's place, so a link left
+    there is replaced, never written through. Returns the file's path."""
+    folder = _task_folder(worktree)
+    path = folder / name
+    if _real_folder(path):
+        shutil.rmtree(path)
+    handle, temp = tempfile.mkstemp(prefix=".new-", dir=folder)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+    return path
+
+
+def _task_folder(worktree: Path) -> Path:
+    """`.task` in a worktree as a real folder: anything else in its place is removed first."""
+    folder = worktree / TASK_FOLDER
+    if not _real_folder(folder) and (folder.is_symlink() or folder.exists()):
+        _remove_link(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _real_folder(path: Path) -> bool:
+    """A folder itself, not a link to one (or a Windows junction)."""
+    try:
+        return stat.S_ISDIR(path.lstat().st_mode) and not path.is_junction()
+    except OSError:
+        return False
+
+
+def _remove_link(path: Path) -> None:
+    """Remove a file, or a link (to a file or a folder) itself, never what it points at."""
+    try:
+        path.unlink()
+    except (IsADirectoryError, PermissionError):
+        os.rmdir(path)  # Windows: a link to a folder, or a junction
 
 
 # --- what changed on a branch ------------------------------------------------------------------
