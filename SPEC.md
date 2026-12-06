@@ -2,7 +2,7 @@
 
 |            |                                                                       |
 |------------|-----------------------------------------------------------------------|
-| Status     | **v0.8, approved by the owner on 6 December 2026.** v0.8, after the security audit: the evidence check rejects a change that touches `.task/`, commands and AI tools that AI Taskyard starts don't get the mailbox login, and tests by code are described as running the worker's code (6.8, 6.12). v0.7: when a worker finishes with changes it didn't commit (a sandbox that keeps the AI tool inside the worktree can also keep it out of the git folder), AI Taskyard commits them on the task branch, with git hooks off (6.5, 6.8). v0.6 describes the email adapter as built: a read-only folder, a `[project]` tag in the subject, and the mail server's sender check, which holds an email that failed it for your approval (6.1); the example config gains `import_existing` and an optional `port` for email (9.3). v0.5 reads Word files with the standard library instead of python-docx, and for an untrusted source runs the splitter only after you approve the input (4, 6.1, 8). v0.4 added two optional project settings to the example config (9.3): `test_timeout_minutes` and `failed_test_patterns`. v0.3 renamed the project to AI Taskyard (working name: agent-kit). Changes need the owner's approval. |
+| Status     | **v0.9, approved by the owner on 6 December 2026.** v0.9: `ai-taskyard fail` gives up on a task that needs you, and the task is kept as `failed`; before this, no task could reach that state (5, 6.13). v0.8, after the security audit: the evidence check rejects a change that touches `.task/`, commands and AI tools that AI Taskyard starts don't get the mailbox login, and tests by code are described as running the worker's code (6.8, 6.12). v0.7: when a worker finishes with changes it didn't commit (a sandbox that keeps the AI tool inside the worktree can also keep it out of the git folder), AI Taskyard commits them on the task branch, with git hooks off (6.5, 6.8). v0.6 describes the email adapter as built: a read-only folder, a `[project]` tag in the subject, and the mail server's sender check, which holds an email that failed it for your approval (6.1); the example config gains `import_existing` and an optional `port` for email (9.3). v0.5 reads Word files with the standard library instead of python-docx, and for an untrusted source runs the splitter only after you approve the input (4, 6.1, 8). v0.4 added two optional project settings to the example config (9.3): `test_timeout_minutes` and `failed_test_patterns`. v0.3 renamed the project to AI Taskyard (working name: agent-kit). Changes need the owner's approval. |
 | Date       | 6 December 2026                                                       |
 | License    | MIT                                                                   |
 | Visual     | `docs/flow.html` shows this whole spec as one diagram.                |
@@ -133,8 +133,8 @@ email service, company or cloud.
 | `awaiting_signoff` | High-risk task passed all checks; waiting for your sign-off | `closing`, or `working` (you send it back with notes) |
 | `closing` | Close check | `done`, or back to the step that's missing |
 | `done` | Verified and closed; branch ready for you to merge | final |
-| `needs_you` | Blocked on you: question, repeated failure, or broken setup | `queued` (after you answer) or `cancelled` |
-| `failed` | You or the orchestrator decided it can't be done; kept for history | final (`retry` puts it back in `queued`) |
+| `needs_you` | Blocked on you: question, repeated failure, or broken setup | `queued` (after you answer or retry it), `failed` (you give up on it) or `cancelled` |
+| `failed` | You decided it can't be done (`fail`); kept for history | final (`retry` puts it back in `queued`) |
 | `cancelled` | Stopped by you | final |
 
 ---
@@ -542,6 +542,7 @@ verifier a different provider, and the librarian and splitter a cheap one.
 | `ai-taskyard answer T-0012` | Answer a task's question and re-queue it |
 | `ai-taskyard signoff T-0012` / `send-back T-0012` | Decide on a high-risk task waiting for sign-off |
 | `ai-taskyard retry T-0012` / `cancel T-0012` / `stop T-0012` | Control a task |
+| `ai-taskyard fail T-0012 [--reason TEXT]` | Give up on a task that needs you; it's kept as `failed`, with its worktree, branch and logs |
 | `ai-taskyard cleanup T-0012` | Remove a task's worktree and branch |
 | `ai-taskyard run` | Main loop: intake, preflight, decision queue, workers, watcher, checks, daily log |
 | `ai-taskyard facts list` / `show` / `confirm` / `retire` | Manage the knowledge base |
