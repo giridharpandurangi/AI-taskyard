@@ -5,6 +5,7 @@ Plain code, no AI. Each check reports ok, a warning, or a problem.
 
 from __future__ import annotations
 
+import os
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from ai_taskyard.intake.email_imap import ADAPTER as EMAIL
 from ai_taskyard.intake.email_imap import MailError, check_mailbox
 from ai_taskyard.intake.folder import ADAPTER as FOLDER
 from ai_taskyard.intake.read import READERS, missing_add_ons
+from ai_taskyard.owner_only import others_can_change
 from ai_taskyard.runners import RunnerSetup, load_runner_setup
 from ai_taskyard.store import WORKSPACE_DIRS, PausedRunner, SourceHealth, Store, WorkspaceError
 from ai_taskyard.worktrees import branch_exists, git_version, is_repo
@@ -60,6 +62,7 @@ def run_doctor(workspace: Path) -> list[Section]:
         ws.fail(f"missing folders: {', '.join(missing)} (run `ai-taskyard init` to add them)")
     else:
         ws.ok("state.db and folders are in place")
+    _check_owner_only(ws, workspace)
 
     cfg = Section("Config")
     sections.append(cfg)
@@ -77,6 +80,28 @@ def run_doctor(workspace: Path) -> list[Section]:
     sections.append(_check_roles(setup))
     sections.append(_check_intake(workspace, config, health))
     return sections
+
+
+def _check_owner_only(section: Section, workspace: Path) -> None:
+    """Other accounts on this computer that can change the config, inbox, state or facts
+    could have commands run as you (security audit NV-12)."""
+    try:
+        parts, who = others_can_change(workspace)
+    except OSError as exc:
+        section.warn(f"couldn't check who else can change the workspace: {exc}")
+        return
+    if not parts:
+        section.ok("only you can change its config, inbox, state and facts")
+        return
+    if os.name == "nt":
+        how = "in the folder's Properties > Security, leave only you, SYSTEM and Administrators"
+    else:
+        how = f"chmod 700 {workspace}"
+    section.warn(
+        f"other accounts on this computer ({', '.join(who)}) can change {', '.join(parts)}, "
+        f"so they could have AI Taskyard run commands as you. Make the workspace yours alone: "
+        f"{how}"
+    )
 
 
 def _check_git() -> Section:

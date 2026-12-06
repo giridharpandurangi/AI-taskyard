@@ -18,6 +18,7 @@ from ai_taskyard.models import (
     format_source_id,
     format_task_id,
 )
+from ai_taskyard.owner_only import make_owner_only
 from ai_taskyard.redact import printable
 
 SCHEMA_VERSION = 12
@@ -509,8 +510,13 @@ class Store:
 
     @classmethod
     def create(cls, workspace: Path) -> Store:
-        """Create the workspace folders and database if missing. Safe to run again."""
+        """Create the workspace folders and database if missing. Safe to run again. A new
+        workspace folder is made yours alone; one that's already there is left as it is (the
+        doctor tells you if other accounts can change it)."""
+        new = not workspace.exists()
         workspace.mkdir(parents=True, exist_ok=True)
+        if new:
+            make_owner_only(workspace)
         for name in WORKSPACE_DIRS:
             (workspace / name).mkdir(parents=True, exist_ok=True)
         store = cls(workspace, _connect(cls.db_path(workspace)))
