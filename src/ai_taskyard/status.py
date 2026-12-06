@@ -32,7 +32,7 @@ WATCHER_RAN = "watcher_ran"
 YOUR_MOVE = {
     "awaiting_approval": "`approve {id}` or `reject {id}`",
     "awaiting_signoff": "`signoff {id}` or `send-back {id} --notes ...`",
-    "needs_you": "`show {id}`, fix what it needs, then `retry {id}`",
+    "needs_you": "`show {id}`, fix what it needs, then `retry {id}`; or `fail {id}` to give up",
 }
 ANSWER_MOVE = '`show {id}`, then `answer {id} --text "..."`'
 

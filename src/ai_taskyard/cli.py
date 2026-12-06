@@ -363,11 +363,25 @@ TASK_CONTROLS = {
         "Stopped {id}. If `ai-taskyard run` is working on it, the run stops within a few "
         "seconds. Its worktree and logs are kept; `ai-taskyard retry {id}` starts it again.",
     ),
+    "fail": TaskControl(
+        ("needs_you",),
+        "failed",
+        "given up by you",
+        "a task that needs you",
+        "Gave up on {id}: it's failed, and kept for the record. Its worktree, branch and logs, "
+        "if it has any, stay until `ai-taskyard cleanup {id}`; `ai-taskyard retry {id}` brings "
+        "it back.",
+    ),
 }
 
 
 def cmd_task_control(args: argparse.Namespace) -> int:
     control = TASK_CONTROLS[args.command]
+    reason = getattr(args, "reason", None)  # only `fail` takes one
+    if reason is not None:
+        reason = " ".join(reason.split())  # one line in the task's history and the daily log
+        if not reason:
+            raise CommandError("the reason is empty: say why, or leave --reason out")
     workspace = resolve_workspace(args.workspace)
     with Store.open(workspace) as store:
         row = store.get_task(args.task_id)
@@ -375,6 +389,11 @@ def cmd_task_control(args: argparse.Namespace) -> int:
             raise CommandError(
                 f"{row.id} is {row.state}; `{args.command}` only works on {control.works_on}"
             )
+        if args.command == "fail":
+            _check_children_stopped(store, row.id)
+        message = control.message.format(id=row.id)
+        if reason:
+            message += f": {reason}"
         unpaused: list[str] = []
         if control.to_state == "queued":
             config = load_config(workspace)
@@ -382,7 +401,7 @@ def cmd_task_control(args: argparse.Namespace) -> int:
         if args.command == "retry":  # you've stepped in: AI Taskyard's own retries start afresh
             store.reset_retries(row.id)
             unpaused = _unpause_task_runners(store, config, row.id)
-        store.set_state(row.id, control.to_state, control.message.format(id=row.id))
+        store.set_state(row.id, control.to_state, message)
         children = _with_children(store, row.id, args.command)
         to_split = args.command == "approve" and store.split_waiting(row.id)
     print(control.done.format(id=row.id))
@@ -398,22 +417,26 @@ def cmd_task_control(args: argparse.Namespace) -> int:
     return 0
 
 
+# What `stop` and `fail` on a parent task write in its child tasks' history. `retry` on the
+# parent brings back the children that went with it, and no others.
 STOPPED_WITH_PARENT = "stopped with its parent task"
+FAILED_WITH_PARENT = "failed with its parent task"
+_WENT_WITH_PARENT = {"needs_you": STOPPED_WITH_PARENT, "failed": FAILED_WITH_PARENT}
 
 
 def _with_children(store: Store, task_id: str, command: str) -> list[str]:
-    """`cancel`, `stop` and `retry` on a task split into child tasks apply to them too."""
+    """`cancel`, `stop`, `fail` and `retry` on a task split into child tasks apply to them
+    too. A child that hasn't started (`new`) waits for its turn, which comes only while its
+    parent is working, so `stop` and `fail` leave it as it is."""
     done = []
     for child in store.children(task_id):
         if command == "cancel" and child.state not in FINAL_STATES:
             store.set_state(child.id, "cancelled", f"cancelled with its parent task {task_id}")
         elif command == "stop" and child.state in STOPPABLE:
             store.set_state(child.id, "needs_you", f"{STOPPED_WITH_PARENT} {task_id}")
-        elif (
-            command == "retry"
-            and child.state == "needs_you"
-            and _last_move(store, child.id).startswith(STOPPED_WITH_PARENT)
-        ):
+        elif command == "fail" and child.state == "needs_you":
+            store.set_state(child.id, "failed", f"{FAILED_WITH_PARENT} {task_id}")
+        elif command == "retry" and _went_with_parent(store, child):
             store.reset_retries(child.id)
             store.set_state(child.id, "queued", f"retried with its parent task {task_id}")
         else:
@@ -422,10 +445,27 @@ def _with_children(store: Store, task_id: str, command: str) -> list[str]:
     return done
 
 
+def _went_with_parent(store: Store, child: TaskRow) -> bool:
+    """True if `stop` or `fail` on its parent put the child task where it is now."""
+    said = _WENT_WITH_PARENT.get(child.state)
+    return said is not None and _last_move(store, child.id).startswith(said)
+
+
 def _last_move(store: Store, task_id: str) -> str:
     """Why the task last changed state. Notes written since (the librarian's, say) don't count."""
     moves = [event for event in store.events(task_id) if event.kind == "state"]
     return moves[-1].message if moves else ""
+
+
+def _check_children_stopped(store: Store, task_id: str) -> None:
+    """`fail` gives up only on work that has stopped: a child task still under way would go on
+    running, on work nobody wants any more."""
+    for child in store.children(task_id):
+        if child.state not in FINAL_STATES and child.state not in ("new", "needs_you"):
+            raise CommandError(
+                f"{task_id}'s child task {child.id} is {child.state}, so its work goes on. "
+                f"Stop or cancel {child.id} first, or wait until it needs you or is finished."
+            )
 
 
 def _unpause_task_runners(store: Store, config: Config, task_id: str) -> list[str]:
@@ -781,15 +821,20 @@ def build_parser() -> argparse.ArgumentParser:
     show = command("show", cmd_show, "show a task, its files and its history")
     show.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
 
+    controls = {}
     for name, help_text in (
         ("approve", "approve a task waiting for your OK; it joins the queue"),
         ("reject", "reject a task waiting for your OK; it's cancelled"),
         ("retry", "put a task that needs you, or has failed, back in the queue"),
         ("cancel", "cancel a task that isn't finished"),
         ("stop", "stop a task that is under way; it waits for you, worktree kept"),
+        ("fail", "give up on a task that needs you; it's kept as failed, worktree kept"),
     ):
-        control = command(name, cmd_task_control, help_text)
-        control.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
+        controls[name] = command(name, cmd_task_control, help_text)
+        controls[name].add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")
+    controls["fail"].add_argument(
+        "--reason", help="why you're giving up, for its history and the daily log"
+    )
 
     signoff = command("signoff", cmd_signoff, "sign off a high-risk task that passed its checks")
     signoff.add_argument("task_id", metavar="TASK", help="task ID, e.g. T-0012")

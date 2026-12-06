@@ -83,7 +83,8 @@ def test_what_needs_you_comes_oldest_first_with_what_to_do(home):
     assert lines[start + 1 : start + 4] == [
         f"  {older}  Stuck one",
         "      needs_you, waiting 3 days  <- over 2 days",
-        f"      next: ai-taskyard show {older}, fix what it needs, then retry {older}",
+        f"      next: ai-taskyard show {older}, fix what it needs, then retry {older}; "
+        f"or fail {older} to give up",
     ]
     assert lines[start + 4 : start + 8] == [
         f"  {newer}  Approve me",

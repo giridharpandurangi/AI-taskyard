@@ -91,7 +91,8 @@ def test_needs_you_comes_first_oldest_first_old_ones_highlighted(store):
     lines = section(text, "Needs you").splitlines()
     assert lines[0].startswith(f"- {old} Old question: needs_you, **waiting 3 days, over 2 days**")
     assert lines[0].endswith(
-        f"Next: `ai-taskyard show {old}`, fix what it needs, then `ai-taskyard retry {old}`"
+        f"Next: `ai-taskyard show {old}`, fix what it needs, then `ai-taskyard retry {old}`; "
+        f"or `ai-taskyard fail {old}` to give up"
     )
     assert lines[1].startswith(f"- {signoff} Risky change: awaiting_signoff, waiting under 1 min")
     assert lines[1].endswith(

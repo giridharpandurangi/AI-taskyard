@@ -45,7 +45,7 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     # "back to the step that's missing"
     "closing": frozenset({"done", "working", "checking", "awaiting_signoff"}),
     "done": frozenset(),
-    "needs_you": frozenset({"queued", "cancelled"}),
+    "needs_you": frozenset({"queued", "failed", "cancelled"}),  # `failed`: you gave up (`fail`)
     "failed": frozenset({"queued"}),  # `retry`
     "cancelled": frozenset(),
 }

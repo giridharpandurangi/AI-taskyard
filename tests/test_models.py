@@ -137,6 +137,7 @@ def test_every_state_has_transitions_listed():
         ("checking", "awaiting_signoff"),
         ("closing", "done"),
         ("needs_you", "queued"),
+        ("needs_you", "failed"),
         ("failed", "queued"),
         ("working", "cancelled"),
     ],
@@ -154,6 +155,8 @@ def test_allowed_moves(from_state, to_state):
         ("done", "queued"),
         ("cancelled", "queued"),
         ("done", "cancelled"),
+        ("queued", "failed"),
+        ("failed", "cancelled"),
     ],
 )
 def test_blocked_moves(from_state, to_state):

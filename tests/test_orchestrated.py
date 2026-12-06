@@ -596,6 +596,29 @@ def test_stop_and_retry_carry_through_to_child_tasks(home, run):
     assert [task_state(home, t) for t in (first, second, parent)] == ["done"] * 3
 
 
+def test_failing_a_child_task_brings_its_parent_to_you(home, run):
+    parent = add(home)
+
+    def always_split(task_id, prompt):
+        return plan_text(task_id, prompt, extra=CHILDREN)
+
+    runner_setup, *_ = setup([], [], orchestrator_default=decide(plans(always_split)))
+    run_engine(home, runner_setup)
+    with Store.open(home) as store:
+        first, second = (child.id for child in store.children(parent))
+    assert task_state(home, first) == "needs_you"  # it can't be split again
+    code, _, _ = run_cli(home, run, "fail", first, "--reason", "the split was wrong")
+    assert code == 0
+    run_engine(home, runner_setup)
+    assert task_state(home, parent) == "needs_you"
+    assert last_reason(home, parent).startswith(
+        f"its child task {first} is failed, so it can't go on"
+    )
+    code, _, _ = run_cli(home, run, "fail", parent)
+    assert code == 0
+    assert [task_state(home, t) for t in (parent, first, second)] == ["failed", "failed", "new"]
+
+
 # --- restarts -------------------------------------------------------------------------------
 
 
