@@ -35,6 +35,7 @@ from ai_taskyard.runners.base import (
     RunRequest,
     RunResult,
     find_pattern,
+    last_lines,
 )
 from ai_taskyard.worktrees import write_to_task_folder
 
@@ -43,7 +44,8 @@ VERSION_TIMEOUT_S = 30
 PLACEHOLDER_RE = re.compile(r"<[^<>\s][^<>]*>")
 
 # Used when the config doesn't list its own patterns. Only checked when the tool exits with
-# an error, so ordinary output that mentions these words can't turn a success into a failure.
+# an error, so ordinary output that mentions these words can't turn a success into a failure,
+# and only in the last lines of its output, where the tool prints its own errors.
 DEFAULT_RATE_LIMIT_PATTERNS = (r"rate.?limit", r"too many requests", r"\b429\b", r"quota")
 DEFAULT_AUTH_ERROR_PATTERNS = (
     r"not (logged|signed) in",
@@ -123,7 +125,7 @@ class CommandRunner:
         return CheckResult(True, first[:120] or "responds")
 
     def startup_block(self, output: str) -> str | None:
-        return find_pattern(self.spec.startup_block_patterns, output)
+        return find_pattern(self.spec.startup_block_patterns, last_lines(output))
 
     def start(self, request: RunRequest) -> CommandHandle:
         placeholders = self.spec.placeholders()
@@ -289,9 +291,12 @@ class CommandHandle:
 
 
 def classify_exit(spec: CommandSpec, exit_code: int | None, output: str) -> str | None:
-    """None for success; otherwise why the tool failed, judged from its output."""
+    """None for success; otherwise why the tool failed, judged from the last lines of its
+    output. Words earlier on, like a failing test's "401 Unauthorized" or a quota the work
+    talks about, would otherwise pause the runner for every task, or retry for free."""
     if exit_code == 0:
         return None
+    output = last_lines(output)
     for kind, patterns in (  # the runner's own startup prompts first: they're the most specific
         (FailureKind.STARTUP, spec.startup_block_patterns),
         (FailureKind.AUTH, spec.auth_error_patterns),

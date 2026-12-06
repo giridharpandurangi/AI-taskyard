@@ -262,3 +262,17 @@ def test_an_ai_tool_leaves_nothing_running_when_it_ends(tmp_path):
     assert result.ok and "helper started" in result.output
     assert time.monotonic() - started < 9  # didn't wait for the output to be let go
     assert_stopped(pidfile)
+
+
+def test_failure_words_count_only_at_the_end_of_the_output():
+    """Security audit NV-08: a failing test's "401 Unauthorized" anywhere in a failed run's
+    output paused the runner for every task as a login problem; "quota" read as a rate limit."""
+    spec = CommandSpec(name="x", command=["t"])
+    work = "FAILED test_api - assert 401 Unauthorized\nstorage quota exceeded\n"
+    work += "\n".join(f"more output {n}" for n in range(40))
+    assert classify_exit(spec, 1, work) == FailureKind.CRASH
+    assert classify_exit(spec, 1, work + "\nError: 401 Unauthorized\n") == FailureKind.AUTH
+    assert classify_exit(spec, 1, work + "\nHTTP 429 Too Many Requests") == FailureKind.RATE_LIMIT
+    tool = CommandRunner(CommandSpec(name="x", command=["t"], startup_block_patterns=["sign in"]))
+    assert tool.startup_block("Please sign in\n" + work) is None
+    assert tool.startup_block(work + "\nPlease sign in to continue") == "sign in"

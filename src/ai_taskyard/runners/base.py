@@ -92,6 +92,15 @@ class Runner(Protocol):
         ...
 
 
+TOOL_MESSAGE_LINES = 30
+
+
+def last_lines(text: str, count: int = TOOL_MESSAGE_LINES) -> str:
+    """The end of a tool's output, where it prints its own errors and prompts. The same words
+    earlier on (a failing test's "401 Unauthorized", say) are about the work, not the tool."""
+    return "\n".join(text.rstrip().rsplit("\n", count)[-count:])
+
+
 def find_pattern(patterns: list[str], text: str) -> str | None:
     """The text matched by the first of `patterns` (regular expressions, any case) found."""
     for pattern in patterns:
