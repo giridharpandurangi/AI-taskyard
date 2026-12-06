@@ -78,7 +78,7 @@
 <line x1="530" y1="852" x2="530" y2="878" class="arr" marker-end="url(#arrow)"/>
 <g><rect class="ai" x="420" y="880" width="220" height="56" rx="8" stroke-width="0.5"/><text class="th" x="530" y="902" text-anchor="middle">Orchestrator decides</text><text class="ts" x="530" y="922" text-anchor="middle">Retry with advice, or stop</text></g>
 <line x1="530" y1="936" x2="530" y2="962" class="arr" marker-end="url(#arrow)"/>
-<g><rect class="you" x="420" y="964" width="220" height="56" rx="8" stroke-width="0.5"/><text class="th" x="530" y="986" text-anchor="middle">Waits for you</text><text class="ts" x="530" y="1006" text-anchor="middle">retry, answer or cancel</text></g>
+<g><rect class="you" x="420" y="964" width="220" height="56" rx="8" stroke-width="0.5"/><text class="th" x="530" y="986" text-anchor="middle">Waits for you</text><text class="ts" x="530" y="1006" text-anchor="middle">retry, answer, fail or cancel</text></g>
 <g><rect class="ai" x="60" y="1210" width="16" height="16" rx="4" stroke-width="0.5"/><text class="ts" x="84" y="1222">AI step</text></g>
 <g><rect class="you" x="170" y="1210" width="16" height="16" rx="4" stroke-width="0.5"/><text class="ts" x="194" y="1222">You</text></g>
 <g><rect class="box" x="250" y="1210" width="16" height="16" rx="4" stroke-width="0.5"/><text class="ts" x="274" y="1222">Plain code, no AI</text></g>
@@ -137,10 +137,11 @@
   <tr><td><code>status</code>, <code>list</code>, <code>show</code>, <code>log</code></td><td>See what needs you, your tasks, one task in full, and the daily log</td></tr>
   <tr><td><code>approve</code>, <code>reject</code></td><td>Let a waiting task in (an email, say), or not</td></tr>
   <tr><td><code>answer</code></td><td>Answer a worker's question</td></tr>
-  <tr><td><code>stop</code>, <code>retry</code>, <code>cancel</code>, <code>cleanup</code></td><td>Stop a task, put it back in the queue, give up on it, remove its worktree and branch</td></tr>
+  <tr><td><code>stop</code>, <code>retry</code>, <code>cancel</code>, <code>cleanup</code></td><td>Stop a task, put it back in the queue, drop it for good, remove its worktree and branch</td></tr>
+  <tr><td><code>fail</code></td><td>Give up on a task that waits for you: it's kept as failed, with your reason in the daily log, and <code>retry</code> brings it back</td></tr>
   <tr><td><code>signoff</code>, <code>send-back</code></td><td>Accept high-risk work, or send it back with notes</td></tr>
   <tr><td><code>facts</code></td><td>List, show, confirm or retire what the librarian learned</td></tr>
 </table>
-<p class="note">Matches SPEC.md v0.8, approved 6 December 2026.</p>
+<p class="note">Matches SPEC.md v0.9, approved 6 December 2026.</p>
 </body>
 </html>

@@ -257,8 +257,9 @@ decision per task. Each decision is kept in the task's `decisions.md`.
 - **Child tasks.** A plan may split a big task into 2 to `max_child_tasks` (3) child tasks. They
   are new tasks (T-0007, T-0008...) that run one after another, each starting from the work of
   the one before and each checked on its own. When all are done, their work is brought onto
-  the parent task's branch, checked as a whole, and the parent is done. `cancel`, `stop` and
-  `retry` on the parent apply to its child tasks too.
+  the parent task's branch, checked as a whole, and the parent is done. `cancel`, `stop`,
+  `fail` and `retry` on the parent apply to its child tasks too. `fail` refuses while one of
+  them is still under way.
 
 ### What it learns
 
@@ -299,16 +300,20 @@ To move a task along yourself:
 ai-taskyard show T-0001       # its plan, report, verdicts, checks and history
 ai-taskyard stop T-0001       # stop it now; it waits for you, worktree kept
 ai-taskyard retry T-0001      # you fixed what it needed: back to the queue
+ai-taskyard fail T-0001 --reason "The old API is gone"   # give up on a task that needs you
 ai-taskyard answer T-0005 --text "Use the v2 API"   # answer its open question
 ai-taskyard approve T-0002    # a task waiting for your OK joins the queue (split first)
 ai-taskyard reject T-0002     # ...or doesn't
 ai-taskyard signoff T-0003    # high-risk work you've reviewed can close
 ai-taskyard send-back T-0003 --notes "Keep the old flag working"   # ...or goes back
-ai-taskyard cancel T-0004     # give up on a task that isn't finished
+ai-taskyard cancel T-0004     # drop a task that isn't finished, for good
 ai-taskyard cleanup T-0004    # remove its worktree and branch (and any work on them)
 ```
 
 `stop` works from another terminal while `run` is going: the run notices within a few seconds.
+A task you `fail` is kept as failed, with any worktree, branch and logs it has, and the daily
+log lists it under Failed with your `--reason`; `retry` brings it back. A cancelled task
+can't come back.
 
 ### Seeing how things stand
 
@@ -329,7 +334,7 @@ workspace, rewritten at most once a minute. It starts with a summary:
 - **Needs you:** each task, paused runner or unhealthy source waiting for you, how long it has
   waited, and what to do next;
 - **Done:** each task, its branch and its check results;
-- **Failed:** each task and why;
+- **Failed:** each task you gave up on, and why;
 - **Caught early:** problems stopped by preflight, the plan check or the evidence check;
 - **Sources:** each intake source's health and checks;
 - **New facts:** drafts for you to review;
