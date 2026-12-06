@@ -69,7 +69,7 @@ from ai_taskyard.intake.folder import CHECK_EVERY_S
 from ai_taskyard.intake.split import Splitter
 from ai_taskyard.learning import Learner
 from ai_taskyard.preflight import MIN_FREE_DISK_BYTES, READY, WAIT, RunnerChecks, run_preflight
-from ai_taskyard.procs import ShellOutcome, run_shell
+from ai_taskyard.procs import ShellOutcome, run_shell, stop_left_behind
 from ai_taskyard.redact import printable
 from ai_taskyard.risk import high_risk_reason, planned_risk
 from ai_taskyard.roles import ActiveRun, finish_run, read_task, read_task_file, record_interrupted
@@ -342,6 +342,10 @@ class Engine:
         for job in self.store.jobs():
             if job.task_id in self.jobs:  # this engine's own, still running
                 continue
+            if stop_left_behind(job.pid, job.pid_started):  # it would go on writing
+                said = f"stopped the {job.kind} that was left running (process {job.pid})"
+                self.store.add_note(job.task_id, said)
+                self._say(job.task_id, said)
             if job.kind in ("worker", "verifier"):
                 record_interrupted(
                     self.store, job.task_id, job.kind, job.runner or "?", _parse(job.started)

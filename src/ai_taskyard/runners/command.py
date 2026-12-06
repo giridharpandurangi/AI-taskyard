@@ -162,6 +162,11 @@ class CommandHandle:
     """One running tool. Output is read in the background, so the tool never blocks on a full
     pipe, and a timer stops it (with any programs it started) when it runs too long."""
 
+    @property
+    def pid(self) -> int | None:
+        """The tool's process number, recorded so a restart can stop it if it's left going."""
+        return self._proc.pid if self._proc is not None else None
+
     def __init__(
         self,
         spec: CommandSpec,

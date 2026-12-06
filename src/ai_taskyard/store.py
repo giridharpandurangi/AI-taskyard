@@ -20,7 +20,7 @@ from ai_taskyard.models import (
 )
 from ai_taskyard.redact import printable
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 # Folders inside the workspace (SPEC.md 9.2).
 WORKSPACE_DIRS = ("inbox", "inbox/processed", "tasks", "worktrees", "knowledge", "daily")
@@ -262,6 +262,12 @@ _MIGRATIONS: dict[int, list[str]] = {
         # if its branch is still at the commit its checks passed.
         "ALTER TABLE checks ADD COLUMN head TEXT NOT NULL DEFAULT ''",
     ],
+    12: [
+        # The process of each AI run and when it started, so a restart after a crash can stop
+        # a run the crash left going (and never a later program given the same number).
+        "ALTER TABLE jobs ADD COLUMN pid INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE jobs ADD COLUMN pid_started TEXT NOT NULL DEFAULT ''",
+    ],
 }
 
 
@@ -388,6 +394,8 @@ class JobRecord:
     started: str
     runner: str  # empty for tests
     last_activity: str = ""  # when it last printed something or changed a file
+    pid: int = 0  # its program's process number, if it has one
+    pid_started: str = ""  # when that process started (procs.process_started)
 
 
 @dataclass
@@ -1169,11 +1177,15 @@ class Store:
         ).fetchone()
         return int(row[0])
 
-    def start_job(self, task_id: str, kind: str, runner: str = "") -> None:
+    def start_job(
+        self, task_id: str, kind: str, runner: str = "", process: tuple[int, str] = (0, "")
+    ) -> None:
+        """Record a job as running; `process` is its program's (pid, when it started)."""
         with self._transaction():
             self._db.execute(
-                "INSERT OR REPLACE INTO jobs (task_id, kind, started, runner) VALUES (?, ?, ?, ?)",
-                (task_id, kind, now().isoformat(), runner),
+                "INSERT OR REPLACE INTO jobs (task_id, kind, started, runner, pid, pid_started)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (task_id, kind, now().isoformat(), runner, *process),
             )
             self._db.execute("DELETE FROM job_activity WHERE task_id = ?", (task_id,))
 
@@ -1185,7 +1197,8 @@ class Store:
     def jobs(self) -> list[JobRecord]:
         """Every job recorded as running."""
         rows = self._db.execute(
-            "SELECT j.task_id, j.kind, j.started, j.runner, COALESCE(a.at, '') FROM jobs j"
+            "SELECT j.task_id, j.kind, j.started, j.runner, COALESCE(a.at, ''), j.pid,"
+            " j.pid_started FROM jobs j"
             " LEFT JOIN job_activity a ON a.task_id = j.task_id ORDER BY j.started"
         )
         return [JobRecord(*row) for row in rows.fetchall()]

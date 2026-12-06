@@ -19,6 +19,7 @@ from pathlib import Path
 from ai_taskyard.baseline import cached_baseline, describe
 from ai_taskyard.config import Config, Project
 from ai_taskyard.knowledge import facts_for_task
+from ai_taskyard.procs import process_of
 from ai_taskyard.prompts import render
 from ai_taskyard.redact import printable, redact
 from ai_taskyard.roles import (
@@ -156,7 +157,7 @@ def start_worker(store: Store, config: Config, setup: RunnerSetup, task_id: str)
     head = head_commit(project.path, work.worktree) or ""
     started = now()
     handle = runner.start(request)
-    store.start_job(task_id, "worker", runner.name)
+    store.start_job(task_id, "worker", runner.name, process_of(handle))
     run = ActiveRun(task_id, "worker", runner.name, handle, started, work.worktree)
     run.start_head = head
     run.repo = project.path

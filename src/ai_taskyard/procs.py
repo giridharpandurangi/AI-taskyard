@@ -42,6 +42,83 @@ def new_process_group() -> dict:
     return {"start_new_session": True}
 
 
+def process_of(handle: object) -> tuple[int, str]:
+    """The process number of a run's program, and when it started (see `process_started`), or
+    (0, "") for a run with no program of its own."""
+    pid = getattr(handle, "pid", None) or 0
+    return (pid, process_started(pid)) if pid else (0, "")
+
+
+def process_started(pid: int) -> str:
+    """When the running process `pid` started, as the system says. With the number, it tells
+    the process apart from a later one given the same number. "" if no such process is
+    running, or it can't be told."""
+    if pid <= 0:
+        return ""
+    if os.name == "nt":
+        return _windows_started(pid)
+    if Path("/proc/self/stat").exists():  # Linux
+        try:
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[-1].split()
+        except OSError:
+            return ""
+        if len(fields) < 20 or fields[0] in ("Z", "X"):  # gone, or ended and not yet reaped
+            return ""
+        return f"started {fields[19]}"
+    try:  # macOS and others
+        done = subprocess.run(
+            ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            env=child_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    state, _, started = done.stdout.strip().partition(" ")
+    return "" if not started or state.startswith("Z") else f"started {started.strip()}"
+
+
+def _windows_started(pid: int) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32")  # its own copy, so the types set here stay here
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:
+            return ""  # 259: STILL_ACTIVE
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+            return ""
+        return f"started {times[0].dwHighDateTime << 32 | times[0].dwLowDateTime}"
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def stop_left_behind(pid: int, started: str) -> bool:
+    """Stop a program that an earlier AI Taskyard started and left running when it was killed
+    (with everything that program started), if process `pid` is still that program: it
+    started when recorded. Returns True if it was stopped."""
+    if not started or process_started(pid) != started:
+        return False
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGKILL)  # its own group: new_process_group()
+    return True
+
+
 def kill_tree(proc: subprocess.Popen) -> None:
     """Stop a program and every program it started."""
     if proc.poll() is not None:

@@ -15,6 +15,7 @@ from pathlib import Path
 from ai_taskyard.baseline import cached_baseline, describe
 from ai_taskyard.checks import Verdict, criteria_to_judge, parse_plan, read_verdict
 from ai_taskyard.config import Config, Project
+from ai_taskyard.procs import process_of
 from ai_taskyard.prompts import render
 from ai_taskyard.roles import (
     ActiveRun,
@@ -121,7 +122,7 @@ def start_verifier(
     )
     started = now()
     handle = runner.start(request)
-    store.start_job(task_id, "verifier", runner.name)
+    store.start_job(task_id, "verifier", runner.name, process_of(handle))
     run = ActiveRun(task_id, "verifier", runner.name, handle, started, path)
     return VerifierRun(run, round_, attempt, commit, criteria)
 

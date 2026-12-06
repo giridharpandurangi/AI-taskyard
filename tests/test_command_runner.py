@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from ai_taskyard.procs import process_of, stop_left_behind
 from ai_taskyard.runners.base import FailureKind, RunRequest, run_and_wait
 from ai_taskyard.runners.command import (
     CommandHandle,
@@ -108,6 +109,21 @@ def test_stop_also_stops_programs_it_started(tmp_path):
     assert result.failure_kind == FailureKind.STOPPED
     assert time.monotonic() - started < 20  # didn't wait for the child's 60 seconds
     assert "working" in result.output
+
+
+def test_a_restart_can_stop_a_tool_left_running_with_what_it_started(tmp_path):
+    """Security audit F-22: what a later AI Taskyard needs to stop a tool an earlier one left
+    going is recorded, and stopping it stops the programs it started too."""
+    handle = runner("--say", "working", "--child", "60", "--sleep", "60").start(request(tmp_path))
+    deadline = time.monotonic() + 10
+    while "working" not in handle.output_so_far() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    pid, when = process_of(handle)
+    assert pid == handle.pid and when
+    started = time.monotonic()
+    assert stop_left_behind(pid, when)
+    handle.result()
+    assert time.monotonic() - started < 20  # the child, holding the output open, was stopped
 
 
 def test_activity_and_output_while_running(tmp_path):

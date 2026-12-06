@@ -1280,3 +1280,34 @@ def test_a_commit_after_the_checks_sends_the_task_back_to_be_checked(home, repo)
     with Store.open(home) as store:
         checked = [c.head for c in store.checks_for(task_id) if c.kind == "evidence"]
     assert checked[-1] == git("rev-parse", f"ai-taskyard/{task_id}", cwd=repo).strip()
+
+
+def test_a_restart_stops_a_worker_the_crash_left_running(home):
+    """Security audit F-22: a worker left going would write in the worktree its task's next
+    worker uses, and could commit after the checks."""
+    from ai_taskyard.procs import new_process_group, process_started
+
+    task_id = add(home)
+    runner_setup, *_ = hanging_worker()
+    left = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"], **new_process_group()
+    )
+    try:
+        with Store.open(home) as store:
+            tick_until_working(
+                Engine(store, load_config(home), setup=runner_setup, settle_seconds=0), task_id
+            )
+            # As if the worker's program were this one, then the process dies here.
+            store.start_job(task_id, "worker", "worker-tool", (left.pid, process_started(left.pid)))
+        with Store.open(home) as store:
+            engine = Engine(store, load_config(home), setup=runner_setup, settle_seconds=0)
+            engine.recover()
+            said = f"stopped the worker that was left running (process {left.pid})"
+            assert said in steps_text(engine)
+            assert said in [e.message for e in store.events(task_id) if e.kind == "note"]
+        left.wait(timeout=30)  # it was stopped: this doesn't wait the two minutes out
+    finally:
+        if left.poll() is None:
+            left.kill()
+            left.wait()
+    assert task_state(home, task_id) == "queued"

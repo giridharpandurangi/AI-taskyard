@@ -1,11 +1,18 @@
 import os
+import subprocess
 import sys
 import threading
 import time
 
 import pytest
 
-from ai_taskyard.procs import run_shell
+from ai_taskyard.procs import (
+    new_process_group,
+    process_of,
+    process_started,
+    run_shell,
+    stop_left_behind,
+)
 from ai_taskyard.worktrees import (
     WorktreeError,
     add_detached,
@@ -51,6 +58,32 @@ def test_run_shell_runs_in_cwd(tmp_path):
         f"{PY} -c \"import os; print(os.listdir('.'))\"", cwd=tmp_path, timeout_s=60
     )
     assert "marker.txt" in outcome.output
+
+
+def sleeper_process() -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"], **new_process_group()
+    )
+
+
+def test_a_program_left_running_is_stopped_only_if_it_is_the_same_one():
+    """Security audit F-22: a restart stops a run a crash left going, but never another
+    program that was later given the same number."""
+    proc = sleeper_process()
+    try:
+        started = process_started(proc.pid)
+        assert started
+        assert process_of(object()) == (0, "")
+        assert not stop_left_behind(proc.pid, "started at some other time")
+        assert proc.poll() is None
+        assert stop_left_behind(proc.pid, started)
+        proc.wait(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert process_started(proc.pid) == ""
+    assert not stop_left_behind(proc.pid, started)
 
 
 def test_run_shell_timeout(tmp_path):
