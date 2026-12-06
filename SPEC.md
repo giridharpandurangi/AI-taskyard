@@ -2,8 +2,8 @@
 
 |            |                                                                       |
 |------------|-----------------------------------------------------------------------|
-| Status     | **v0.7, approved by the owner on 4 December 2026.** v0.7: when a worker finishes with changes it didn't commit (a sandbox that keeps the AI tool inside the worktree can also keep it out of the git folder), AI Taskyard commits them on the task branch, with git hooks off (6.5, 6.8). v0.6 describes the email adapter as built: a read-only folder, a `[project]` tag in the subject, and the mail server's sender check, which holds an email that failed it for your approval (6.1); the example config gains `import_existing` and an optional `port` for email (9.3). v0.5 reads Word files with the standard library instead of python-docx, and for an untrusted source runs the splitter only after you approve the input (4, 6.1, 8). v0.4 added two optional project settings to the example config (9.3): `test_timeout_minutes` and `failed_test_patterns`. v0.3 renamed the project to AI Taskyard (working name: agent-kit). Changes need the owner's approval. |
-| Date       | 4 December 2026                                                       |
+| Status     | **v0.8, approved by the owner on 6 December 2026.** v0.8, after the security audit: the evidence check rejects a change that touches `.task/`, commands and AI tools that AI Taskyard starts don't get the mailbox login, and tests by code are described as running the worker's code (6.8, 6.12). v0.7: when a worker finishes with changes it didn't commit (a sandbox that keeps the AI tool inside the worktree can also keep it out of the git folder), AI Taskyard commits them on the task branch, with git hooks off (6.5, 6.8). v0.6 describes the email adapter as built: a read-only folder, a `[project]` tag in the subject, and the mail server's sender check, which holds an email that failed it for your approval (6.1); the example config gains `import_existing` and an optional `port` for email (9.3). v0.5 reads Word files with the standard library instead of python-docx, and for an untrusted source runs the splitter only after you approve the input (4, 6.1, 8). v0.4 added two optional project settings to the example config (9.3): `test_timeout_minutes` and `failed_test_patterns`. v0.3 renamed the project to AI Taskyard (working name: agent-kit). Changes need the owner's approval. |
+| Date       | 6 December 2026                                                       |
 | License    | MIT                                                                   |
 | Visual     | `docs/flow.html` shows this whole spec as one diagram.                |
 
@@ -369,7 +369,7 @@ When a worker finishes, five checks run in order. Any fail goes to failure handl
 - there is at least one commit on the task branch (the worker's own, or AI Taskyard's for
   changes the worker left, 6.5), and the diff isn't empty;
 - no changed file is in the project's `forbidden_paths` (for example CI secrets or lock files you
-  don't want touched);
+  don't want touched), or inside `.task/`, which is AI Taskyard's own folder;
 - no added file contains anything that looks like a key, token or password;
 - if the change touches `high_risk_paths`, the task's risk is raised to `high`.
 
@@ -387,7 +387,8 @@ When a worker finishes, five checks run in order. Any fail goes to failure handl
 
 **3. Tests by code (plain code).** If the project defines a test command, AI Taskyard runs it
 itself, outside any AI. It passes only if no test fails that wasn't already failing in the
-baseline.
+baseline. The test command runs the worker's code with your permissions, not inside the AI tool's
+sandbox; to contain it, write a sandbox or container into the test command itself.
 
 **4. Your sign-off (high risk only).** The task waits in `awaiting_signoff`.
 `ai-taskyard signoff T-0012` approves it. `ai-taskyard send-back T-0012` returns it to the worker
@@ -519,7 +520,8 @@ verifier a different provider, and the librarian and splitter a cheap one.
 - Each runner preset sets the AI tool's own permission mode. The example presets allow edits and
   commands inside the worktree only, where the tool supports that.
 - Secrets are read only from environment variables, and a pattern filter removes them from logs,
-  reports and facts (best effort).
+  reports and facts (best effort). Commands and AI tools that AI Taskyard starts don't get the
+  mailbox login.
 - Default limits: 2 workers at once, 60 minutes per worker run, 3 worker attempts per task,
   3 child tasks per task.
 - **Cost:** v1 records runtime and number of AI runs per task and per day, plus cost when a tool
