@@ -220,6 +220,17 @@ def test_evidence_check_lists_every_problem(project):
     assert result.high_risk_paths == ["deploy/b.yml"]
 
 
+def test_evidence_check_rejects_a_change_to_the_task_folder(project):
+    """Security audit F-07: .task/ is AI Taskyard's own folder, in any letter case."""
+    base, head = base_and_head(project, {".task/verdict.json": "{}\n", "ok.txt": "ok\n"})
+    result = evidence_check(project, base, head, "Did it.")
+    assert result.problems == [
+        "it changes .task/verdict.json: .task/ is AI Taskyard's own folder, never part of a change"
+    ]
+    assert path_matches(".TASK/verdict.json", "/.task")
+    assert not path_matches("docs/.task/notes.md", "/.task")
+
+
 def test_evidence_check_without_commits(project):
     base, head = base_and_head(project, {})
     assert evidence_check(project, base, head, "Done.").problems == [

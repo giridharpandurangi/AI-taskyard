@@ -33,6 +33,7 @@ from ai_taskyard.redact import find_secrets
 from ai_taskyard.risk import HIGH, LEVELS
 from ai_taskyard.store import Baseline, Store
 from ai_taskyard.worktrees import (
+    TASK_FOLDER,
     WorktreeError,
     added_lines,
     changed_files,
@@ -285,6 +286,11 @@ def evidence_check(project: Project, base: str, head: str, report: str) -> Evide
         rule = next((r for r in project.forbidden_paths if path_matches(path, r)), None)
         if rule:
             result.problems.append(f"it changes {path}, which is off limits ({rule!r})")
+        elif path_matches(path, "/" + TASK_FOLDER):
+            result.problems.append(
+                f"it changes {path}: {TASK_FOLDER}/ is AI Taskyard's own folder, never part of "
+                "a change"
+            )
     for added in added_lines(project.path, base, head):
         kinds = find_secrets(added.text)
         if kinds:

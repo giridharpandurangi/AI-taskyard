@@ -191,8 +191,8 @@ more to do without you. To have `run` start by itself and keep running, see
    there and writes a progress note and a report. If its sandbox kept it from committing,
    AI Taskyard commits the changes it left, with git hooks off, and notes that it did;
 3. runs the **evidence check**: a report, at least one commit, nothing in `forbidden_paths`,
-   nothing that looks like a key or password. A change to `high_risk_paths` makes the task high
-   risk;
+   nothing that looks like a key or password, nothing inside `.task/` (AI Taskyard's own
+   folder). A change to `high_risk_paths` makes the task high risk;
 4. starts the **verifier** AI in its own throwaway copy. It sees the task, the "done when"
    items and the diff, but not the worker's report, and writes a verdict on each item;
 5. runs your `test_command` itself: no test may fail that wasn't already failing;

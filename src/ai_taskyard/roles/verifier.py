@@ -106,7 +106,8 @@ def start_verifier(
     if path.exists():  # left over from an interrupted run
         remove(project.path, path)
     add_detached(project.path, path, commit)
-    prepare_task_folder(path)
+    folder = prepare_task_folder(path)
+    (folder / VERDICT_FILE).unlink(missing_ok=True)  # only this run's verdict counts
     criteria = plan_criteria(store, task_id)
     prompt = build_prompt(store, project, task_id, work, commit, path, criteria)
     runner = setup.runner_for("verifier")
@@ -135,9 +136,9 @@ def finish_verifier(store: Store, config: Config, vrun: VerifierRun) -> Verifier
     """Record the run, read its verdict, save it as verdict-N.json, and remove the worktree."""
     result, log = finish_run(store, vrun.run)
     verdict_path = vrun.run.workdir / TASK_FOLDER / VERDICT_FILE
-    text = (
-        verdict_path.read_text(encoding="utf-8", errors="replace") if verdict_path.is_file() else ""
-    )
+    text = ""
+    if result.ok and verdict_path.is_file():  # a run that failed has no verdict to trust
+        text = verdict_path.read_text(encoding="utf-8", errors="replace")
     project = config.projects[store.get_task(vrun.run.task_id).project]
     with contextlib.suppress(WorktreeError):  # the verdict is read; its changes are thrown away
         remove(project.path, vrun.run.workdir)
