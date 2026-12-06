@@ -834,3 +834,23 @@ def test_an_email_full_of_attachments_is_read_only_as_far_as_a_task_takes(monkey
     text, notes = text_of(small)
     assert len(read) == MAX_ATTACHMENTS_READ
     assert any(note.startswith("10 more attachments weren't read") for note in notes)
+
+
+def test_a_from_header_python_has_to_guess_at_is_no_allowed_sender(ws, mail):
+    """Security audit NV-02: `you@example.com <attacker@...>` and similar broken From values
+    read as the allowed address. Forms real mail uses still count."""
+    connected(ws)
+    for n, sender in enumerate(
+        (
+            "you@example.com <attacker@attacker.example>",
+            "<you@example.com>attacker@attacker.example",
+            "you@example.com:attacker@attacker.example;",
+        )
+    ):
+        mail.deliver(f"From: {sender}\r\nSubject: Guess {n}\r\n\r\nHello\r\n".encode())
+    dotted = make_email("Dotted name")  # a dot in the name, unquoted, as some mail apps send
+    mail.deliver(dotted.replace(b"From: Owner <you@", b"From: Some.One <you@"))
+    report = check(ws)
+    assert [task.title for task in report.tasks] == ["Dotted name"]
+    assert len(report.news) == 3
+    assert all("its sender isn't in allow_senders" in news for news in report.news)

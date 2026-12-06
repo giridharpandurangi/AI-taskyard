@@ -34,6 +34,7 @@ import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from email import policy
+from email.errors import InvalidHeaderDefect
 from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import getaddresses
@@ -711,9 +712,17 @@ def _auth_results(header: str) -> list[tuple[str, str, dict[str, str]]]:
 
 
 def _sender(headers: EmailMessage) -> str:
-    """The one From address, in lower case; empty if there isn't exactly one."""
+    """The one From address, in lower case; empty if there isn't exactly one, or Python had
+    to guess where it is (as in `you@example.com <someone@else.example>`)."""
     try:
-        values = [str(value) for value in headers.get_all("from") or []]
+        found = headers.get_all("from") or []
+        if any(
+            isinstance(defect, InvalidHeaderDefect)
+            for value in found
+            for defect in getattr(value, "defects", ())
+        ):
+            return ""
+        values = [str(value) for value in found]
         addresses = {address.lower() for _, address in getaddresses(values) if address}
     except Exception:  # a From header too broken to read is no allowed sender
         return ""
