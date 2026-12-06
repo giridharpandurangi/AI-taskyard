@@ -504,12 +504,25 @@ class Missing:
     back_to: str  # the state that supplies it
 
 
-def close_check(store: Store, task_id: str, open_questions: bool) -> list[Missing]:
-    """What's still missing before the task can be done. Empty means it can close."""
+def close_check(
+    store: Store, task_id: str, open_questions: bool, head: str | None
+) -> list[Missing]:
+    """What's still missing before the task can be done. Empty means it can close. `head` is
+    the commit the task's branch is at now: its latest checks must have checked that commit."""
     row = store.get_task(task_id)
     round_ = store.latest_round(task_id)
-    results = {c.kind: c.passed for c in store.checks_for(task_id, round_)} if round_ else {}
+    checks = store.checks_for(task_id, round_) if round_ else []
+    results = {c.kind: c.passed for c in checks}
+    checked = next((c.head for c in checks if c.kind == "evidence"), "")
     missing = []
+    if round_ and head is not None and checked != head:
+        missing.append(
+            Missing(
+                f"its branch has moved on since its latest checks (they checked "
+                f"{checked[:12] or 'an earlier commit'}; it's at {head[:12]})",
+                "checking",
+            )
+        )
     if not results.get("verifier"):
         missing.append(Missing("the verifier hasn't passed the latest work", "checking"))
     if not results.get("tests"):

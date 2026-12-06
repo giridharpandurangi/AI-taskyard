@@ -20,7 +20,7 @@ from ai_taskyard.models import (
 )
 from ai_taskyard.redact import printable
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # Folders inside the workspace (SPEC.md 9.2).
 WORKSPACE_DIRS = ("inbox", "inbox/processed", "tasks", "worktrees", "knowledge", "daily")
@@ -257,6 +257,11 @@ _MIGRATIONS: dict[int, list[str]] = {
             at      TEXT NOT NULL
         )""",
     ],
+    11: [
+        # The commit a round of checks looked at (on its evidence row), so a task closes only
+        # if its branch is still at the commit its checks passed.
+        "ALTER TABLE checks ADD COLUMN head TEXT NOT NULL DEFAULT ''",
+    ],
 }
 
 
@@ -371,6 +376,7 @@ class CheckRecord:
     passed: bool
     detail: str
     at: str
+    head: str = ""  # the commit checked (recorded on the evidence check)
 
 
 @dataclass
@@ -538,10 +544,20 @@ class Store:
         for step in range(version + 1, SCHEMA_VERSION + 1):
             with self._transaction():
                 for statement in _MIGRATIONS[step]:
-                    self._db.execute(statement)
+                    if not self._has_added_column(statement):
+                        self._db.execute(statement)
                 self._db.execute(
                     "UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(step),)
                 )
+
+    def _has_added_column(self, statement: str) -> bool:
+        """Whether `statement` adds a column the table has already. So, like the steps that
+        create a table only if it isn't there, every step can safely run again."""
+        words = statement.split()
+        if [w.upper() for w in words[:2] + words[3:5]] != ["ALTER", "TABLE", "ADD", "COLUMN"]:
+            return False
+        table, column = words[2], words[5]
+        return any(row[1] == column for row in self._db.execute(f"PRAGMA table_info({table})"))
 
     def close(self) -> None:
         self._db.close()
@@ -1125,23 +1141,27 @@ class Store:
         with self._transaction():
             self._db.execute("DELETE FROM task_work WHERE task_id = ?", (task_id,))
 
-    def add_check(self, task_id: str, round_: int, kind: str, passed: bool, detail: str) -> None:
+    def add_check(
+        self, task_id: str, round_: int, kind: str, passed: bool, detail: str, head: str = ""
+    ) -> None:
         with self._transaction():
             self._state_of(task_id)
             self._db.execute(
-                "INSERT INTO checks (task_id, round, kind, passed, detail, at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (task_id, round_, kind, int(passed), detail, now().isoformat()),
+                "INSERT INTO checks (task_id, round, kind, passed, detail, at, head)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (task_id, round_, kind, int(passed), detail, now().isoformat(), head),
             )
 
     def checks_for(self, task_id: str, round_: int | None = None) -> list[CheckRecord]:
-        query = "SELECT task_id, round, kind, passed, detail, at FROM checks WHERE task_id = ?"
+        query = (
+            "SELECT task_id, round, kind, passed, detail, at, head FROM checks WHERE task_id = ?"
+        )
         params: tuple = (task_id,)
         if round_ is not None:
             query += " AND round = ?"
             params += (round_,)
         rows = self._db.execute(query + " ORDER BY seq", params).fetchall()
-        return [CheckRecord(r[0], r[1], r[2], bool(r[3]), r[4], r[5]) for r in rows]
+        return [CheckRecord(r[0], r[1], r[2], bool(r[3]), r[4], r[5], r[6]) for r in rows]
 
     def latest_round(self, task_id: str) -> int:
         row = self._db.execute(

@@ -528,28 +528,44 @@ def store(tmp_path):
 
 
 def test_close_check_needs_every_check_in_the_latest_round(store):
-    assert [m.what for m in close_check(store, "T-0001", open_questions=False)] == [
+    assert [m.what for m in close_check(store, "T-0001", open_questions=False, head=None)] == [
         "the verifier hasn't passed the latest work",
         "tests by code haven't passed the latest work",
     ]
     store.add_check("T-0001", 1, "verifier", True, "")
     store.add_check("T-0001", 1, "tests", True, "")
-    assert close_check(store, "T-0001", open_questions=False) == []
+    assert close_check(store, "T-0001", open_questions=False, head=None) == []
     store.add_check("T-0001", 2, "evidence", True, "")  # a new round starts over
-    assert len(close_check(store, "T-0001", open_questions=False)) == 2
+    assert len(close_check(store, "T-0001", open_questions=False, head=None)) == 2
+
+
+def test_close_check_needs_the_branch_at_the_commit_that_was_checked(store):
+    """Security audit F-22: a commit made after the checks (by a worker an earlier run left
+    behind) must not close with the task."""
+    store.add_check("T-0001", 1, "evidence", True, "", head="a" * 40)
+    store.add_check("T-0001", 1, "verifier", True, "")
+    store.add_check("T-0001", 1, "tests", True, "")
+    assert close_check(store, "T-0001", open_questions=False, head="a" * 40) == []
+    [moved] = close_check(store, "T-0001", open_questions=False, head="b" * 40)
+    assert (moved.what, moved.back_to) == (
+        "its branch has moved on since its latest checks (they checked aaaaaaaaaaaa; it's at "
+        "bbbbbbbbbbbb)",
+        "checking",
+    )
+    assert [c.head for c in store.checks_for("T-0001")] == ["a" * 40, "", ""]
 
 
 def test_close_check_high_risk_and_questions(store):
     store.add_check("T-0001", 1, "verifier", True, "")
     store.add_check("T-0001", 1, "tests", True, "")
     store.set_risk("T-0001", "high", "test")
-    missing = close_check(store, "T-0001", open_questions=True)
+    missing = close_check(store, "T-0001", open_questions=True, head=None)
     assert [(m.what, m.back_to) for m in missing] == [
         ("high-risk work needs your sign-off", "awaiting_signoff"),
         ("the worker left questions open", "working"),
     ]
     store.add_check("T-0001", 1, "signoff", True, "")
-    assert close_check(store, "T-0001", open_questions=False) == []
+    assert close_check(store, "T-0001", open_questions=False, head=None) == []
 
 
 # --- risk and child tasks in the plan (M6) ------------------------------------------------------
@@ -683,7 +699,7 @@ def test_close_check_waits_for_child_tasks(store):
         risk=None,
         parent_id="T-0001",
     )
-    missing = close_check(store, "T-0001", open_questions=False)
+    missing = close_check(store, "T-0001", open_questions=False, head=None)
     assert [(m.what, m.back_to) for m in missing] == [
         (f"its child tasks aren't all done ({child.id})", "working")
     ]

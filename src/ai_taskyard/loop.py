@@ -107,6 +107,7 @@ from ai_taskyard.worktrees import (
     fast_forward,
     git,
     is_ancestor,
+    move_branch,
     prepare_task_folder,
     read_from_task_folder,
     remove,
@@ -974,11 +975,13 @@ class Engine:
     # --- child tasks (SPEC.md 6.4) ----------------------------------------------------------
 
     def _split(self, row: TaskRow, plan: Plan, risk: str) -> None:
-        """Create the plan's child tasks. The first starts now; each of the others starts when
-        the one before it is done, from that one's verified work."""
-        project = self.config.projects[row.project]
+        """Create the plan's child tasks. The first starts now, from this task's work that
+        passed the evidence check, if any; each of the others starts when the one before it is
+        done, from that one's verified work."""
         work = self.store.get_work(row.id)
-        start = branch_commit(project.path, work.branch) if work else None  # keep earlier work
+        start = None
+        if work:  # keep earlier work, but not work the evidence check turned down
+            start = self._checked_commit(row.id) or work.base_commit
         count = len(plan.children)
         ids: list[str] = []
         for number, spec in enumerate(plan.children, 1):
@@ -1008,6 +1011,13 @@ class Engine:
             "working",
             f"split into {count} child tasks ({', '.join(ids)}); they run one after another",
         )
+
+    def _checked_commit(self, task_id: str) -> str | None:
+        """The latest commit of the task's branch that passed the evidence check."""
+        for check in reversed(self.store.checks_for(task_id)):
+            if check.kind == "evidence" and check.passed and check.head:
+                return check.head
+        return None
 
     def _follow_children(self, row: TaskRow) -> bool:
         """For a task split into child tasks: start the next child when one is done, and when
@@ -1067,9 +1077,19 @@ class Engine:
                 row.id, project.name, first.base_commit, branch, path, now().isoformat()
             )
             self.store.save_work(work)
-        else:  # the children built on this task's earlier work, so the branch moves forward
+        else:  # the children built on this task's checked work, so the branch moves forward
             work = ensure_worktree(self.store, project, row.id)
-            fast_forward(project.path, work.worktree, head)
+            current = branch_commit(project.path, work.branch)
+            if current and not is_ancestor(project.path, current, head):
+                move_branch(project.path, work.worktree, head)
+                self.store.add_note(
+                    row.id,
+                    f"its branch now holds its child tasks' work; its own commits after the "
+                    f"last one that passed the evidence check are left out (they end at "
+                    f"{current[:12]})",
+                )
+            else:
+                fast_forward(project.path, work.worktree, head)
         parts = [
             f"# Report for {row.id}",
             "",
@@ -1175,7 +1195,7 @@ class Engine:
             self.store.set_risk(row.id, "high", reason)
             self._say(row.id, f"risk raised to high: {reason}")
         detail = "; ".join(evidence.problems) or "report, commits and changed files look right"
-        self.store.add_check(row.id, round_, "evidence", evidence.ok, detail)
+        self.store.add_check(row.id, round_, "evidence", evidence.ok, detail, head)
         if not evidence.ok:
             problems = "\n".join(f"- {problem}" for problem in evidence.problems)
             add_note(self.store, row.id, f"The evidence check failed round {round_}", problems)
@@ -1246,11 +1266,12 @@ class Engine:
         work = self.store.get_work(row.id)
         questions = read_from_task_folder(work.worktree, "questions.md") if work else None
         open_questions = bool((questions or "").strip())
-        missing = close_check(self.store, row.id, open_questions)
+        project = self._project(row.id)
+        head = branch_commit(project.path, work.branch) if work and project else None
+        missing = close_check(self.store, row.id, open_questions, head)
         if missing:
             self._move(row.id, missing[0].back_to, f"close check: {missing[0].what}")
             return
-        project = self._project(row.id)
         if project:
             with contextlib.suppress(WorktreeError):
                 remove_worktree(self.store, project, row.id)

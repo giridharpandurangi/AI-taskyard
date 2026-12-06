@@ -1251,3 +1251,32 @@ def test_a_verifier_run_that_failed_has_no_verdict(home):
     run_engine(home, runner_setup, clock=clock)
     assert task_state(home, task_id) == "done"
     assert len(verifier.requests) == 2  # the crashed run's verdict wasn't used
+
+
+def test_a_commit_after_the_checks_sends_the_task_back_to_be_checked(home, repo):
+    """Security audit F-22: here the verifier's run stands in for a worker an earlier run left
+    behind, which commits to the task branch after the checks have looked at it."""
+    task_id = add(home)
+
+    def late_commit(request: RunRequest) -> None:
+        verdict().action(request)
+        (request.workdir / "late.txt").write_text("late\n")
+        git("add", "late.txt", cwd=request.workdir)
+        git("commit", "-q", "-m", "late", cwd=request.workdir)
+        late = git("rev-parse", "HEAD", cwd=request.workdir).strip()
+        git("update-ref", f"refs/heads/ai-taskyard/{task_id}", late, cwd=request.workdir)
+
+    runner_setup, _, verifier = setup(
+        [commits({"hello.txt": "hello"})], [FakeReply(output="checked", action=late_commit)]
+    )
+    runner_setup.runners["verifier-tool"].replies.append(verdict())
+    run_engine(home, runner_setup)
+    assert task_state(home, task_id) == "done"
+    assert len(verifier.requests) == 2  # the late commit was checked too
+    assert any(
+        r.startswith("close check: its branch has moved on since its latest checks")
+        for r in reasons(home, task_id)
+    )
+    with Store.open(home) as store:
+        checked = [c.head for c in store.checks_for(task_id) if c.kind == "evidence"]
+    assert checked[-1] == git("rev-parse", f"ai-taskyard/{task_id}", cwd=repo).strip()

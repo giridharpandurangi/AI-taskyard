@@ -669,3 +669,39 @@ def test_an_empty_answer_is_refused(home, run):
     code, _, err = run_cli(home, run, "answer", task_id, "--text", "   ")
     assert code == 1
     assert "the answer is empty" in err
+
+
+KEY = "AKIA" + "ABCDEFGHIJKLMNOP"  # built from pieces so this file holds no real-looking key
+
+
+def test_child_tasks_start_from_work_that_passed_the_evidence_check(home, repo):
+    """Security audit F-18: children started from the parent's branch as it was, holding a
+    change the evidence check had turned down, and their own checks never saw it."""
+    parent = add(home)
+
+    def split_on_failure(task_id, choices, prompt):
+        if "replan" in choices and task_id == parent:
+            return "replan", plan_text(task_id, prompt, extra=CHILDREN)
+        return None
+
+    runner_setup, worker, verifier = setup(
+        [
+            commits({"config.py": f"KEY = '{KEY}'\n"}),
+            commits({"other.txt": "still has the key"}),
+            commits({"a.txt": "a"}),
+            commits({"b.txt": "b"}),
+        ],
+        [verdict()] * 3,
+        orchestrator_default=decide(split_on_failure),
+    )
+    run_engine(home, runner_setup)
+    with Store.open(home) as store:
+        first, second = (child.id for child in store.children(parent))
+    assert [task_state(home, t) for t in (first, second, parent)] == ["done"] * 3
+    for task_id in (first, second, parent):
+        files = git("ls-tree", "-r", "--name-only", f"ai-taskyard/{task_id}", cwd=repo).split()
+        assert "config.py" not in files and "other.txt" not in files
+        log = git("log", "-p", f"main..ai-taskyard/{task_id}", cwd=repo)
+        assert KEY not in log
+    assert git("show", f"ai-taskyard/{parent}:b.txt", cwd=repo) == "b"
+    assert any("are left out (they end at" in note for note in notes(home, parent))

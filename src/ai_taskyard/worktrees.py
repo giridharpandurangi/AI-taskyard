@@ -98,6 +98,19 @@ def fast_forward(repo: Path, worktree: Path, commit: str) -> None:
         raise WorktreeError(f"couldn't move {worktree} forward: {result.stderr.strip()}")
 
 
+def move_branch(repo: Path, worktree: Path, commit: str) -> None:
+    """Point the worktree's branch at `commit` and check that out, leaving out the branch's
+    commits that `commit` doesn't build on. Git hooks don't run."""
+    with _no_hooks() as off:
+        result = git(
+            [*in_worktree(repo, worktree), *off, "reset", "--hard", "--quiet", commit],
+            cwd=worktree,
+            timeout_s=600,
+        )
+    if not result.ok:
+        raise WorktreeError(f"couldn't move {worktree} to {commit[:12]}: {result.stderr.strip()}")
+
+
 def add_detached(repo: Path, path: Path, commit: str) -> None:
     """Create a worktree at `path` showing `commit`, not on any branch."""
     path.parent.mkdir(parents=True, exist_ok=True)
