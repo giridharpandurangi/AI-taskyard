@@ -31,6 +31,7 @@ from ai_taskyard.store import Store, TaskWork, now
 from ai_taskyard.worktrees import (
     WorktreeError,
     add_detached,
+    clear_from_task_folder,
     diff_text,
     prepare_task_folder,
     read_from_task_folder,
@@ -109,8 +110,8 @@ def start_verifier(
     if path.exists():  # left over from an interrupted run
         remove(project.path, path)
     add_detached(project.path, path, commit)
-    folder = prepare_task_folder(path)
-    (folder / VERDICT_FILE).unlink(missing_ok=True)  # only this run's verdict counts
+    prepare_task_folder(path)
+    clear_from_task_folder(path, VERDICT_FILE)  # only this run's verdict counts
     criteria = plan_criteria(store, task_id)
     prompt = build_prompt(store, project, task_id, work, commit, path, criteria)
     runner = setup.runner_for("verifier")

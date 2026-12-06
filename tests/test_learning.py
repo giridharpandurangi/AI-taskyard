@@ -15,7 +15,7 @@ from ai_taskyard.loop import Engine
 from ai_taskyard.runners.base import RunRequest
 from ai_taskyard.runners.fake import FakeClock, FakeReply
 from ai_taskyard.store import Store
-from gitrepo import make_repo
+from gitrepo import git, make_repo
 from test_engine import (
     CHECK_SCRIPT,
     add,
@@ -393,3 +393,34 @@ def test_ctrl_c_stops_the_librarian(home):
     assert not (home / "worktrees" / "librarian-1").exists()
     log = sorted((home / "tasks" / task_id / "runs").glob("*-librarian.log"))[0].read_text()
     assert "failure: interrupted" in log
+
+
+def test_the_librarian_reads_only_the_answer_its_own_run_writes(home, repo):
+    """Security audit F-26: answer files the worker committed on the task branch were read as
+    the librarian's and the fact check's own."""
+    import dataclasses
+
+    from ai_taskyard.roles.librarian import start_learning
+
+    task_id, _, runner_setup = done_task(home, [FakeReply(output="nothing")])
+    branch = f"ai-taskyard/{task_id}"
+    planted = repo.parent / "planted"
+    git("worktree", "add", "-q", str(planted), branch, cwd=repo)
+    (planted / ".task").mkdir(exist_ok=True)
+    (planted / ".task" / "facts.json").write_text('{"facts": []}')
+    (planted / ".task" / "fact-check.json").mkdir()
+    (planted / ".task" / "fact-check.json" / "x").write_text("x")
+    git("add", "-f", ".task/facts.json", ".task/fact-check.json/x", cwd=planted)
+    git("commit", "-q", "-m", "plant answers", cwd=planted)
+    git("worktree", "remove", "--force", str(planted), cwd=repo)
+    runner_setup.runners["librarian-tool"].replies.append(FakeReply(output="nothing"))
+    (item,) = learning(home, task_id)
+    with Store.open(home) as store:
+        run = start_learning(
+            store, load_config(home), runner_setup, dataclasses.replace(item, step="librarian")
+        )
+        run.run.handle.result()
+        folder = run.run.workdir / ".task"
+        assert not (folder / "facts.json").exists()
+        assert not (folder / "fact-check.json").exists()
+        assert (run.run.workdir / "hello.txt").exists()  # the checkout itself is the branch's

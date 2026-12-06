@@ -62,6 +62,7 @@ from ai_taskyard.worktrees import (
     WorktreeError,
     add_detached,
     branch_commit,
+    clear_from_task_folder,
     diff_text,
     prepare_task_folder,
     read_from_task_folder,
@@ -129,6 +130,7 @@ def start_learning(
         remove(project.path, path)
     add_detached(project.path, path, commit)
     prepare_task_folder(path)
+    clear_from_task_folder(path, FACTS_JSON, CHECK_JSON)  # only this run's answer counts
     if kind == LIBRARIAN:
         prompt = librarian_prompt(store, config, project, item.task_id, path, where)
     else:

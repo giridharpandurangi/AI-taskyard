@@ -315,6 +315,19 @@ def prepare_task_folder(worktree: Path) -> Path:
     return folder
 
 
+def clear_from_task_folder(worktree: Path, *names: str) -> None:
+    """Remove `.task/<name>` for each name, whatever is there (a file, a folder or a link, never
+    what a link points at), so only what the next run writes there is read back. A checkout of
+    a task branch may hold such files if the worker committed them."""
+    folder = _task_folder(worktree)
+    for name in names:
+        path = folder / name
+        if _real_folder(path):
+            shutil.rmtree(path)
+        elif path.is_symlink() or path.is_junction() or path.exists():
+            _remove_link(path)
+
+
 def read_from_task_folder(worktree: Path, name: str) -> str | None:
     """The text of `.task/<name>` in a worktree or a checkout (`name` may be in a subfolder:
     "decisions/T-0001.md"), or None if it's missing or isn't a plain file of its own."""
