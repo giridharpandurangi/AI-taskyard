@@ -693,7 +693,7 @@ class Store:
                 self._db.execute(
                     "UPDATE intake_sources SET failed_in_row = ?, last_check = ?, last_error = ?,"
                     " unhealthy_since = ? WHERE adapter = ?",
-                    (failed, at, error, since, adapter),
+                    (failed, at, printable(error), since, adapter),
                 )
             else:
                 self._db.execute(
@@ -759,7 +759,7 @@ class Store:
             seq = self._next_seq("tasks")
             task = Task(
                 id=format_task_id(seq),
-                title=title.strip(),
+                title=printable(title).strip(),
                 project=project,
                 source=source,
                 source_id=source_id,

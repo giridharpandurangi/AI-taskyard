@@ -26,6 +26,7 @@ from pathlib import Path
 from ai_taskyard.config import Config, Limits
 from ai_taskyard.intake.base import source_label
 from ai_taskyard.knowledge import DRAFT, all_facts
+from ai_taskyard.redact import printable
 from ai_taskyard.status import (
     enabled_sources,
     source_text,
@@ -337,7 +338,7 @@ def inert(text: str) -> str:
     the characters themselves. Inside `code` they would show as written, so backticks are kept
     only where they can't matter: in text with nothing else to escape, whose backticks pair up
     on their own."""
-    one_line = " ".join(text.split())
+    one_line = " ".join(printable(text).split())
     if len(one_line) > LONGEST_TEXT:
         one_line = one_line[:LONGEST_TEXT].rstrip() + " ..."
     escaped = (

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import builtins
 import contextlib
 import signal
 import sys
@@ -46,6 +47,14 @@ from ai_taskyard.status import ANSWER_MOVE, YOUR_MOVE, plain_move, status_lines
 from ai_taskyard.store import InvalidMove, Store, TaskNotFound, TaskRow, WorkspaceError, now
 from ai_taskyard.taskwork import cleanup
 from ai_taskyard.worktrees import WorktreeError
+
+
+def print(*values: object, **options) -> None:
+    """Everything the command line shows goes through here, so text from outside (an email's
+    subject, a file's name, an error a mail server sent) can't send control codes to your
+    terminal: no escape sequences, no bells, no changed window titles."""
+    builtins.print(*(printable(str(value)) for value in values), **options)
+
 
 DESCRIPTION = "Run AI coding agents on tasks, and check every result before it counts as done."
 
