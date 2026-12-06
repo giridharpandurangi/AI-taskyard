@@ -74,6 +74,10 @@ class Group:
     task_id: str
     project: str
     items: list[DecisionItem]
+    # Who may share an orchestrator call with this task: your trusted tasks share one, and a
+    # task from a source you don't trust shares only with tasks from that same source (an
+    # email and the child tasks split from it), so its text can't steer your other tasks.
+    circle: str = "trusted"
 
     @property
     def kinds(self) -> list[str]:
@@ -110,19 +114,22 @@ def waiting_groups(store: Store) -> list[Group]:
     by_task: dict[str, list[DecisionItem]] = {}
     for item in store.decisions("waiting"):
         by_task.setdefault(item.task_id, []).append(item)
-    groups = [
-        Group(task_id, store.get_task(task_id).project, items) for task_id, items in by_task.items()
-    ]
+    groups = []
+    for task_id, items in by_task.items():
+        row = store.get_task(task_id)
+        circle = "trusted" if row.trust == "trusted" else f"{row.trust} {row.source_id}"
+        groups.append(Group(task_id, row.project, items, circle))
     return sorted(groups, key=lambda g: (g.rank, g.created, g.items[0].seq))
 
 
 def next_batch(groups: list[Group], limit: int) -> list[Group]:
-    """The next batch: the first group in line, and the ones after it from the same project,
-    up to `limit` tasks."""
+    """The next batch: the first group in line, and the ones after it from the same project
+    and the same circle of trust, up to `limit` tasks."""
     if not groups:
         return []
-    project = groups[0].project
-    return [g for g in groups if g.project == project][: max(1, limit)]
+    first = groups[0]
+    same = [g for g in groups if (g.project, g.circle) == (first.project, first.circle)]
+    return same[: max(1, limit)]
 
 
 def overdue(groups: list[Group], now: datetime, wait_minutes: float) -> list[Group]:

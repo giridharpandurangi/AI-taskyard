@@ -157,3 +157,42 @@ def test_drop_removes_only_the_kinds_named(store):
     assert [g.kinds for g in waiting_groups(store)] == [[QUESTION]]
     dropped = store.decisions("dropped", task)
     assert {item.outcome for item in dropped} == {"the worker finished"}
+
+
+def test_a_task_from_an_untrusted_source_shares_a_call_only_with_its_own_source(store):
+    """Security audit F-09: an approved email task shared the orchestrator's call, and so its
+    context, with your trusted tasks."""
+    mine = add(store)
+    email_source = store.new_source("email")
+    emailed = store.create_task(
+        title="From an email",
+        project="app",
+        source="email",
+        source_id=email_source,
+        trust="needs-approval",
+        risk=None,
+    ).id
+    split_from_it = store.create_task(
+        title="Its child task",
+        project="app",
+        source="email",
+        source_id=email_source,
+        trust="needs-approval",
+        risk=None,
+    ).id
+    other_email = store.create_task(
+        title="Another email",
+        project="app",
+        source="email",
+        source_id=store.new_source("email"),
+        trust="needs-approval",
+        risk=None,
+    ).id
+    also_mine = add(store)
+    for task in (mine, emailed, split_from_it, other_email, also_mine):
+        store.add_decision(task, PLAN, "")
+    groups = waiting_groups(store)
+    assert [g.task_id for g in next_batch(groups, 5)] == [mine, also_mine]
+    rest = [g for g in groups if g.task_id not in (mine, also_mine)]
+    assert [g.task_id for g in next_batch(rest, 5)] == [emailed, split_from_it]
+    assert [g.task_id for g in next_batch(rest[2:], 5)] == [other_email]
