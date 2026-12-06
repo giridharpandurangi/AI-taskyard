@@ -12,6 +12,7 @@ from ai_taskyard.checks import (
     SPLIT_IS_CHILD,
     check_plan,
     close_check,
+    criteria_to_judge,
     evidence_check,
     judge_tests,
     list_items,
@@ -404,6 +405,22 @@ def test_verdict_in_a_code_fence_is_accepted():
 def test_verdict_criteria_match_loosely():
     text = verdict_json().replace("Upload retries up to 3 times.", "upload  RETRIES up to 3 times")
     assert read_verdict(text, CRITERIA)[0] is not None
+    text = verdict_json().replace(
+        "Upload retries up to 3 times.", "1. Upload retries up to 3 times"
+    )
+    assert read_verdict(text, CRITERIA)[0] is not None
+
+
+def test_verdict_must_judge_each_criterion_as_it_is():
+    """Security audit F-15: an item that only contains a criterion doesn't judge it."""
+    text = verdict_json().replace(
+        "Upload retries up to 3 times.", "Not needed: upload retries up to 3 times"
+    )
+    verdict, problem = read_verdict(text, CRITERIA)
+    assert verdict is None
+    assert problem == (
+        "the verdict doesn't cover every criterion (missing: Upload retries up to 3 times.)"
+    )
 
 
 ONE_CRITERION = json.dumps(
@@ -615,6 +632,33 @@ def test_a_child_task_cant_be_split_again():
         "it lists child tasks, but this task is itself a child task and can't be split"
     ]
     assert check_plan(SPLIT_PLAN, task(), max_children=1, children=SPLIT_DONE).ok
+
+
+def test_set_plan_risk_ignores_a_risk_heading_in_front_matter():
+    """Security audit F-19: a '## Risk' line inside front matter took the sections after it."""
+    plan = '---\nnote: "x\n## Risk\ny"\n---\n' + GOOD_PLAN.replace("## Risk\nnormal\n\n", "")
+    assert check_plan(plan, task(YOUR_CRITERIA)).ok
+    rewritten = set_plan_risk(plan, "high")
+    assert not rewritten.startswith("---")
+    assert parse_plan(rewritten).done_when == parse_plan(plan).done_when
+    assert parse_plan(rewritten).risk == "high"
+    assert check_plan(rewritten, task(YOUR_CRITERIA)).ok
+
+
+def test_your_criteria_are_judged_however_the_plan_words_them():
+    """Security audit F-15: 'Waived: <your item>' passed the plan check as your item."""
+    owner = "- hello.txt says hello\n- README.md is unchanged\n"
+    waived = GOOD_PLAN.replace(
+        "- The retry delay doubles each time.",
+        "- Waived, not required: hello.txt says hello\n- 1. README.md is unchanged.",
+    )
+    plan = parse_plan(waived)
+    assert criteria_to_judge(plan, task(owner)) == [*plan.done_when, "hello.txt says hello"]
+    extended = parse_plan(GOOD_PLAN)  # "doubles each time" extends "doubles": both are judged
+    assert criteria_to_judge(extended, task("The retry delay doubles.")) == [
+        *extended.done_when,
+        "The retry delay doubles.",
+    ]
 
 
 def test_set_plan_risk_rewrites_or_adds_the_section():

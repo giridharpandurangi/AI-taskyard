@@ -918,7 +918,21 @@ class Engine:
         elif risk.reason:
             self.store.add_note(row.id, risk.reason)
         if plan.risk != risk.level:  # the plan says the level the task really has
-            plan_path.write_text(set_plan_risk(text, risk.level), encoding="utf-8", newline="\n")
+            text = set_plan_risk(text, risk.level)
+            problems = check_plan(
+                text,
+                task,
+                risk=risk.level,
+                max_children=self.config.limits.max_child_tasks,
+                children=self._split_rule(row.id),
+            ).problems
+            if problems:  # writing the level in mustn't change what the plan says
+                self._to_you(
+                    row.id, f"writing the risk level into plan.md broke it: {'; '.join(problems)}"
+                )
+                return
+            plan_path.write_text(text, encoding="utf-8", newline="\n")
+            plan = parse_plan(text)
         children = self.store.children(row.id)
         if plan.children and not children and not row.parent_id:
             self._split(row, plan, risk.level)
@@ -932,14 +946,7 @@ class Engine:
     def _plan_still_ok(self, row: TaskRow) -> bool:
         """The plan check before every worker start (SPEC.md 6.3). A plan that fails it goes
         back to the orchestrator once to be fixed."""
-        text = read_task_file(self.store, row.id, "plan.md")
-        problems = check_plan(
-            text,
-            read_task(self.store, row.id),
-            risk=row.risk,
-            max_children=self.config.limits.max_child_tasks,
-            children=self._split_rule(row.id),
-        ).problems
+        problems = self._plan_problems(row)
         if not problems:
             return True
         self._move(
@@ -947,6 +954,15 @@ class Engine:
             + "; ".join(problems),
         )  # fmt: skip
         return False
+
+    def _plan_problems(self, row: TaskRow) -> list[str]:
+        return check_plan(
+            read_task_file(self.store, row.id, "plan.md"),
+            read_task(self.store, row.id),
+            risk=row.risk,
+            max_children=self.config.limits.max_child_tasks,
+            children=self._split_rule(row.id),
+        ).problems
 
     def _split_rule(self, task_id: str) -> str:
         if self.store.get_task(task_id).parent_id:
@@ -1030,6 +1046,10 @@ class Engine:
             current = branch_commit(project.path, work.branch)
             if current and is_ancestor(project.path, head, current):
                 return False  # gathered already: this is a retry of its own
+        problems = self._plan_problems(row)  # the whole change is checked against this plan
+        if problems:
+            self._to_you(row.id, f"its plan fails the plan check: {'; '.join(problems)}")
+            return True
         self._gather_children(row, children, head)
         return True
 

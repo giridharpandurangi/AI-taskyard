@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ai_taskyard.baseline import cached_baseline, describe
-from ai_taskyard.checks import Verdict, parse_plan, read_verdict
+from ai_taskyard.checks import Verdict, criteria_to_judge, parse_plan, read_verdict
 from ai_taskyard.config import Config, Project
 from ai_taskyard.prompts import render
 from ai_taskyard.roles import (
@@ -49,7 +49,9 @@ class VerifierRun:
 
 
 def plan_criteria(store: Store, task_id: str) -> list[str]:
-    return parse_plan(read_task_file(store, task_id, "plan.md")).done_when
+    """The plan's criteria and the task's own, which are never left out (SPEC.md 6.4)."""
+    plan = parse_plan(read_task_file(store, task_id, "plan.md"))
+    return criteria_to_judge(plan, read_task(store, task_id))
 
 
 def verify_path(store: Store, task_id: str, round_: int) -> Path:

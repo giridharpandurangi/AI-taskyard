@@ -140,8 +140,11 @@ def parse_children(text: str) -> list[ChildSpec]:
 
 
 def set_plan_risk(text: str, level: str) -> str:
-    """The plan with its Risk section saying `level`, added after the goal if it has none."""
-    lines = text.splitlines()
+    """The plan with its Risk section saying `level`, added after the goal if it has none.
+    Front matter, which a plan doesn't use, is left out: only the sections the plan check reads
+    are looked at, so a "## Risk" line hidden in front matter can't take others with it."""
+    _, body = split_front_matter(text)
+    lines = body.splitlines()
     for index, line in enumerate(lines):
         if line.startswith("## ") and line[3:].strip().lower() in RISK_HEADINGS:
             end = index + 1
@@ -153,7 +156,7 @@ def set_plan_risk(text: str, level: str) -> str:
         if line.startswith("## ") and line[3:].strip().lower() in DONE_WHEN_HEADINGS:
             lines[index:index] = ["## Risk", level, ""]
             return "\n".join(lines).rstrip() + "\n"
-    return text.rstrip() + f"\n\n## Risk\n{level}\n"
+    return body.rstrip() + f"\n\n## Risk\n{level}\n"
 
 
 def check_plan(
@@ -235,6 +238,19 @@ def task_criteria(task: Task) -> list[str]:
     return [" ".join(p.split()) for p in paragraphs if p.strip()]
 
 
+def criteria_to_judge(plan: Plan, task: Task) -> list[str]:
+    """What the verifier judges: the plan's "done when" items, then each of yours word for word
+    that the plan doesn't have as it is. So yours are judged however the plan words them (a
+    plan item like "Waived: <your item>" can't stand in for it)."""
+    criteria = list(plan.done_when)
+    have = {_normal(item) for item in criteria}
+    for item in task_criteria(task):
+        if _normal(item) not in have:
+            criteria.append(item)
+            have.add(_normal(item))
+    return criteria
+
+
 def list_items(text: str) -> list[str]:
     """The items of the Markdown lists in `text`. Wrapped lines join their item."""
     items: list[str] = []
@@ -258,8 +274,13 @@ def _section(sections: dict[str, str], names: tuple[str, ...]) -> str:
     return ""
 
 
+_MARKER = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?")
+
+
 def _normal(text: str) -> str:
-    """Compare criteria loosely: case, spacing, backticks and end punctuation don't matter."""
+    """Compare criteria loosely: case, spacing, backticks, a list marker in front and end
+    punctuation don't matter."""
+    text = _MARKER.sub("", text)
     return " ".join(text.replace("`", "").casefold().split()).rstrip(".;:,!")
 
 
@@ -387,8 +408,8 @@ def read_verdict(text: str, criteria: list[str]) -> tuple[Verdict | None, str]:
     checks = data.get("checks", [])
     if not isinstance(checks, list):
         return None, 'verdict.json "checks" must be a list'
-    judged = [_normal(item["text"]) for item in items]
-    missing = [c for c in criteria if not any(_normal(c) in text for text in judged)]
+    judged = {_normal(item["text"]) for item in items}  # each criterion as it is, not inside
+    missing = [c for c in criteria if _normal(c) not in judged]  # a longer item
     if missing:
         return None, f"the verdict doesn't cover every criterion (missing: {missing[0]})"
     failed = [item["text"] for item in items if item["met"] is not True]
