@@ -330,6 +330,33 @@ def test_evidence_check_reads_every_commit_for_secrets(project):
     ]
 
 
+def commit_link(repo: Path, name: str, target: str) -> str:
+    """Commit a symbolic link through git's index (it works where links can't be made)."""
+    blob = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"],
+        input=target,
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    git("update-index", "--add", "--cacheinfo", f"120000,{blob},{name}", cwd=repo)
+    git("commit", "-q", "-m", f"link {name}", cwd=repo)
+    return git("rev-parse", "HEAD", cwd=repo).strip()
+
+
+def test_evidence_check_treats_a_link_as_the_folder_it_opens_as(project):
+    """Security audit F-17: a link named secrets passed the folder rule 'secrets/'."""
+    base, _ = base_and_head(project, {"notes/agent/settings.json": "{}\n"})
+    commit_link(project.path, "secrets", "notes/agent")
+    head = commit_link(project.path, "deploy", "ops")
+    result = evidence_check(project, base, head, "Did it.")
+    assert result.problems == ["it changes secrets, which is off limits ('secrets/')"]
+    assert result.high_risk_paths == ["deploy"]
+    assert path_matches("secrets", "secrets/", link=True)
+    assert not path_matches("secrets", "secrets/")  # a plain file of that name
+
+
 def test_evidence_check_without_commits(project):
     base, head = base_and_head(project, {})
     assert evidence_check(project, base, head, "Done.").problems == [

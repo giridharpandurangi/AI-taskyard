@@ -40,6 +40,7 @@ from ai_taskyard.worktrees import (
     added_lines,
     changed_files,
     commit_count,
+    linked_paths,
     temporary_worktree,
 )
 
@@ -286,8 +287,10 @@ def evidence_check(project: Project, base: str, head: str, report: str) -> Evide
     changed = changed_files(project.path, base, head)
     if not changed:
         result.problems.append("the commits on the task branch change nothing")
+    links = linked_paths(project.path, base, head)
     for path in changed:
-        rule = next((r for r in project.forbidden_paths if path_matches(path, r)), None)
+        link = path in links
+        rule = next((r for r in project.forbidden_paths if path_matches(path, r, link)), None)
         if rule:
             result.problems.append(f"it changes {path}, which is off limits ({rule!r})")
         elif path_matches(path, "/" + TASK_FOLDER):
@@ -297,7 +300,9 @@ def evidence_check(project: Project, base: str, head: str, report: str) -> Evide
             )
     result.problems += _secrets_added(project, base, head)
     result.high_risk_paths = [
-        path for path in changed if any(path_matches(path, r) for r in project.high_risk_paths)
+        path
+        for path in changed
+        if any(path_matches(path, r, path in links) for r in project.high_risk_paths)
     ]
     return result
 
@@ -330,7 +335,7 @@ def _secrets_added(project: Project, base: str, head: str) -> list[str]:
     return problems
 
 
-def path_matches(path: str, rule: str) -> bool:
+def path_matches(path: str, rule: str, link: bool = False) -> bool:
     """Does a changed file match a `forbidden_paths` or `high_risk_paths` entry?
 
     Like .gitignore: "secrets/" is a folder of that name anywhere in the project, ".env" a file
@@ -338,6 +343,7 @@ def path_matches(path: str, rule: str) -> bool:
     ("/Makefile", "deploy/*.yml") is matched from the project root. A match on a folder covers
     everything in it. `*` may match across folders, so a rule errs on the side of matching.
     Letter case doesn't matter: on macOS and Windows `.Gemini/` and `.gemini/` are one folder.
+    A `link` (a symbolic link or submodule) opens as a folder, so a folder rule covers its name.
     """
     rule = rule.strip().replace("\\", "/").removeprefix("./").casefold()
     body = rule.strip("/")
@@ -346,7 +352,7 @@ def path_matches(path: str, rule: str) -> bool:
     parts = PurePosixPath(path.casefold()).parts
     # What the rule may name: the folders the file is in, and the file itself unless the rule
     # ends in a slash (a folder only).
-    names = parts[:-1] if rule.endswith("/") else parts
+    names = parts[:-1] if rule.endswith("/") and not link else parts
     if rule.startswith("/") or "/" in body:  # anchored at the project root
         prefixes = ["/".join(parts[: i + 1]) for i in range(len(names))]
         return any(fnmatch(prefix, body) for prefix in prefixes)

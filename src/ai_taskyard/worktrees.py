@@ -414,6 +414,24 @@ _PLAIN_DIFF = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/"
 _EXACT_NAMES = ["-c", "core.quotePath=false"]
 
 
+LINK_MODES = ("120000", "160000")  # how git stores a symbolic link and a submodule
+
+
+def linked_paths(repo: Path, base: str, head: str) -> set[str]:
+    """The changed paths that are links or submodules at `head`. Git stores each as one entry,
+    but it opens as a folder, so its own name may be a folder's name."""
+    result = git(["diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, head], cwd=repo)
+    if not result.ok:
+        raise WorktreeError(f"couldn't list the changed files: {result.stderr.strip()}")
+    fields = result.stdout.split("\0")
+    links = set()
+    for meta, path in zip(fields[::2], fields[1::2], strict=False):
+        modes = meta.lstrip(":").split(" ")
+        if len(modes) > 1 and modes[1] in LINK_MODES:
+            links.add(path)
+    return links
+
+
 def added_lines(repo: Path, base: str, head: str) -> Iterator[AddedLine]:
     """The lines added between two commits, with their file and line number, read as git
     writes them. Raises DiffTooBig past MAX_CHECKED_DIFF bytes."""
