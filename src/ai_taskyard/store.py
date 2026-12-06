@@ -1160,6 +1160,13 @@ class Store:
                 (task_id, round_, kind, int(passed), detail, now().isoformat(), head),
             )
 
+    def checked_commit(self, task_id: str) -> str | None:
+        """The latest commit of the task's branch that passed the evidence check, if any."""
+        for check in reversed(self.checks_for(task_id)):
+            if check.kind == "evidence" and check.passed and check.head:
+                return check.head
+        return None
+
     def checks_for(self, task_id: str, round_: int | None = None) -> list[CheckRecord]:
         query = (
             "SELECT task_id, round, kind, passed, detail, at, head FROM checks WHERE task_id = ?"

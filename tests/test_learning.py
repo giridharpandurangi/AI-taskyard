@@ -424,3 +424,23 @@ def test_the_librarian_reads_only_the_answer_its_own_run_writes(home, repo):
         assert not (folder / "facts.json").exists()
         assert not (folder / "fact-check.json").exists()
         assert (run.run.workdir / "hello.txt").exists()  # the checkout itself is the branch's
+
+
+def test_the_librarian_never_gets_work_the_evidence_check_turned_down(home):
+    """Security audit NV-07: the librarian's AI tool worked in the task branch as it was, with
+    files the evidence check had refused (an AI tool's settings, say) in its folder."""
+    from test_engine import nothing_done
+
+    task_id = add(home)
+    seen = {}
+
+    def look(request: RunRequest) -> None:
+        seen["refused"] = (request.workdir / "secrets").exists()
+
+    runner_setup, *_ = setup([commits({"secrets/prod.txt": "x"}), nothing_done()], [])
+    runner_setup.runners["librarian-tool"].replies.append(
+        FakeReply(output="nothing to learn", action=look)
+    )
+    run_engine(home, runner_setup)
+    assert task_state(home, task_id) != "done"
+    assert seen == {"refused": False}  # it ran, in a copy without the refused change

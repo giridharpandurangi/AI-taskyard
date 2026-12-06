@@ -64,6 +64,7 @@ from ai_taskyard.worktrees import (
     branch_commit,
     clear_from_task_folder,
     diff_text,
+    is_ancestor,
     prepare_task_folder,
     read_from_task_folder,
     remove,
@@ -149,16 +150,24 @@ def start_learning(
 
 
 def _code_to_read(store: Store, project: Project, task_id: str) -> tuple[str, str]:
-    """The commit to copy: the task branch's latest, else the base branch's."""
+    """The commit to copy: the task branch's latest work that passed the evidence check, else
+    the base branch's. So files the evidence check refused (an AI tool's settings, say) never
+    reach the working folder of the librarian's or the fact check's AI tool, which could load
+    them."""
     work = store.get_work(task_id)
+    why = "it made no branch"
     if work is not None:
         head = branch_commit(project.path, work.branch)
-        if head:
-            return head, f"the task's branch `{work.branch}` at commit {head[:12]}"
+        checked = store.checked_commit(task_id)
+        why = "its branch is gone" if not head else "none of its work passed the evidence check"
+        if head and checked and is_ancestor(project.path, checked, head):
+            where = f"the task's branch `{work.branch}` at commit {checked[:12]}"
+            if checked != head:
+                where += ", its latest work that passed the evidence check"
+            return checked, where
     commit = branch_commit(project.path, project.base_branch)
     if commit is None:
         raise WorktreeError(f"base branch {project.base_branch!r} not found")
-    why = "its branch is gone" if work is not None else "it made no branch"
     return commit, f"the project's `{project.base_branch}` branch at commit {commit[:12]} ({why})"
 
 

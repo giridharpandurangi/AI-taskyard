@@ -985,7 +985,7 @@ class Engine:
         work = self.store.get_work(row.id)
         start = None
         if work:  # keep earlier work, but not work the evidence check turned down
-            start = self._checked_commit(row.id) or work.base_commit
+            start = self.store.checked_commit(row.id) or work.base_commit
         count = len(plan.children)
         ids: list[str] = []
         for number, spec in enumerate(plan.children, 1):
@@ -1015,13 +1015,6 @@ class Engine:
             "working",
             f"split into {count} child tasks ({', '.join(ids)}); they run one after another",
         )
-
-    def _checked_commit(self, task_id: str) -> str | None:
-        """The latest commit of the task's branch that passed the evidence check."""
-        for check in reversed(self.store.checks_for(task_id)):
-            if check.kind == "evidence" and check.passed and check.head:
-                return check.head
-        return None
 
     def _follow_children(self, row: TaskRow) -> bool:
         """For a task split into child tasks: start the next child when one is done, and when
