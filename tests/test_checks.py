@@ -1,4 +1,5 @@
 import json
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -141,6 +142,15 @@ def test_task_criteria_written_as_paragraphs():
         "The retry delay doubles.",
     ]
     assert check_plan(GOOD_PLAN, task(done_when)).ok  # "doubles each time" keeps "doubles"
+
+
+def test_list_items_take_linear_time():
+    """Security audit F-20: a bullet followed only by spaces used to take quadratic time."""
+    started = time.process_time()
+    items = list_items("## Done when\n- " + " " * 1_000_000 + "\n- hello.txt says hello\n")
+    assert time.process_time() - started < 5  # quadratic took minutes
+    assert items == ["hello.txt says hello"]
+    assert list_items("- [ ] a  \n-   b\t\n1. c") == ["a", "b", "c"]
 
 
 def test_list_items():

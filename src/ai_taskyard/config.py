@@ -11,6 +11,7 @@ from importlib import resources
 from pathlib import Path
 
 from ai_taskyard.procs import hide_from_children
+from ai_taskyard.redact import secret_env
 
 DEFAULT_WORKSPACE = "~/ai-taskyard-home"
 WORKSPACE_ENV = "AI_TASKYARD_HOME"
@@ -215,7 +216,7 @@ def _parse_project(name: str, table: dict) -> Project:
         base_branch=_string(table, "base_branch", label, "main"),
         test_command=_optional_string(table, "test_command", label),
         lint_command=_optional_string(table, "lint_command", label),
-        required_env=_string_list(table, "required_env", label),
+        required_env=secret_names(_string_list(table, "required_env", label)),
         preflight_commands=_string_list(table, "preflight_commands", label),
         forbidden_paths=_string_list(table, "forbidden_paths", label),
         high_risk_paths=_string_list(table, "high_risk_paths", label),
@@ -245,6 +246,7 @@ def _parse_email(table: dict) -> EmailSettings:
         allow_senders=[s.lower() for s in _string_list(table, "allow_senders", label)],
     )
     hide_from_children(settings.username_env, settings.password_env)
+    secret_env(settings.password_env)
     for sender in settings.allow_senders:
         if not EMAIL_ADDRESS_RE.match(sender):
             raise ConfigError(f"[{label}] allow_senders: {sender!r} isn't an email address")
@@ -336,3 +338,9 @@ def _display_path(path: Path) -> str:
 
 def _toml_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def secret_names(names: list[str]) -> list[str]:
+    """A project's required_env: their values are hidden in logs and reports (redact.py)."""
+    secret_env(*names)
+    return names

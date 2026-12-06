@@ -54,7 +54,9 @@ SPLIT_ALLOWED = "allowed"  # it may list some
 SPLIT_IS_CHILD = "child"  # the task is itself a child task: it can't be split again
 SPLIT_DONE = "done"  # the task was already split; the section is the record of that
 
-_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*\S)\s*$")
+# A list item: its text starts with the first character that isn't a space, so a line of
+# spaces after a bullet is read once, not tried every way it could be split.
+_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(\S.*)$")
 
 
 @dataclass
@@ -237,7 +239,7 @@ def list_items(text: str) -> list[str]:
     for line in text.splitlines():
         match = _ITEM.match(line)
         if match:
-            items.append(match.group(1))
+            items.append(match.group(1).rstrip())
             in_item = True
         elif not line.strip() or line.lstrip().startswith("#"):
             in_item = False
