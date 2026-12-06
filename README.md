@@ -193,19 +193,26 @@ more to do without you. To have `run` start by itself and keep running, see
    there and writes a progress note and a report. If its sandbox kept it from committing,
    AI Taskyard commits the changes it left, with git hooks off, and notes that it did;
 3. runs the **evidence check**: a report, at least one commit, nothing in `forbidden_paths`,
-   nothing that looks like a key or password, nothing inside `.task/` (AI Taskyard's own
-   folder). A change to `high_risk_paths` makes the task high risk;
+   nothing that looks like a key or password in any of the branch's commits (even one a later
+   commit takes out), nothing inside `.task/` (AI Taskyard's own folder). A link or submodule
+   counts as the folder it opens as. A change to `high_risk_paths` makes the task high risk. A
+   change too big to read through (over 50 MB of diff) fails the check;
 4. starts the **verifier** AI in its own throwaway copy. It sees the task, the "done when"
    items and the diff, but not the worker's report, and writes a verdict on each item;
-5. runs your `test_command` itself: no test may fail that wasn't already failing. This runs
-   the worker's code with your permissions, not inside the AI tool's sandbox. To contain it,
-   put a sandbox or container in `test_command` itself, for example with Docker on Linux or
-   macOS: `docker run --rm -v "$PWD":/work -w /work python:3.12 sh -c "pip install -e . && pytest"`;
-6. closes the task. High-risk work waits for your sign-off first.
+5. runs your `test_command` itself: no test may fail that wasn't already failing (a failing
+   run that prints over 200,000 characters fails, as not every failing test can be read).
+   This runs the worker's code with your permissions, not inside the AI tool's sandbox. To
+   contain it, put a sandbox or container in `test_command` itself, for example with Docker
+   on Linux or macOS:
+   `docker run --rm -v "$PWD":/work -w /work python:3.12 sh -c "pip install -e . && pytest"`;
+6. closes the task, if its branch is still at the commit the checks looked at (if not, the
+   checks run again). High-risk work waits for your sign-off first.
 
 A finished task leaves its branch for you to review and merge; AI Taskyard never pushes or
 merges. Several tasks run side by side, up to `max_workers`. Every AI run's output is saved in
-the task's `runs/` folder, with anything that looks like a secret hidden.
+the task's `runs/` folder, with anything that looks like a secret hidden, and the values of
+the environment variables named in `password_env` and in a project's `required_env` (8
+characters or longer).
 
 Write "done when" items in the task file, and the verifier checks each one (with none, the
 orchestrator writes them):
@@ -222,6 +229,8 @@ The upload step fails on brief network errors.
 
 Everything that needs a judgement call waits in a **decision queue** and goes to the
 orchestrator in batches: one call handles up to `decision_batch` tasks (5) from one project.
+A task from a source you don't trust (an email) shares a call only with tasks from that same
+source, so its text can't steer your other tasks.
 It works in a throwaway copy of the project's base branch, reads the code, and writes one
 decision per task. Each decision is kept in the task's `decisions.md`.
 
@@ -354,8 +363,9 @@ If the orchestrator's own run fails, it's tried once more, then its tasks wait f
 tasks whose decision is unusable twice, or that wait over `decision_wait_minutes` (60) for one.
 
 If AI Taskyard itself stops while a worker is running (Ctrl-C, a crash, a reboot), the next
-`run` records the run as interrupted and puts the task back in the queue, which counts as an
-attempt; checks that were cut short run again. A worktree is never thrown away.
+`run` stops the AI tool if it's still going, records the run as interrupted and puts the
+task back in the queue, which counts as an attempt; checks that were cut short run again. A
+worktree is never thrown away.
 
 `retry` means you've stepped in: the attempt count starts again, and any runner the task uses
 is no longer paused. `doctor` and the end of `run --once` list paused runners and why.
