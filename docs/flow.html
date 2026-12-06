@@ -1,212 +1,146 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Taskyard Flow</title>
-<meta name="claude:viewport-fit-sides" content="cover">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
+<title>How AI Taskyard works</title>
 <style>
-/* VOICE work: a technical diagram for one engineer reviewing a design
-   IDEA an engineering datasheet: the task's route drawn as a line with stations, grouped in five stages
-   PICTURE five stage columns, each a vertical line of stations; marker shape says who does the step
-   COLOUR white ground, black ink, cobalt for AI agents, orange for you, pale cobalt stage fields
-   TYPE Space Grotesk 600 for headings + Inter for text
-   LAYOUT laptop: cobalt title strip, then all five stages side by side in one screen; phone: stages stacked */
-:root{color-scheme:light dark;
---bg:light-dark(#ffffff,#0a0d18);
---ink:light-dark(#0b0b0c,#e9ecf8);
---muted:light-dark(#4a4f63,#a6adc8);
---zone:light-dark(#eef2ff,#121833);
---rule:light-dark(#c9d3f5,#2a3358);
---card:light-dark(#ffffff,#0f1428);
---ai:light-dark(#1240e0,#6d8bff);
---you:light-dark(#c2410c,#ff8a4c);
---strip:light-dark(#1240e0,#1733a8)}
-:root[data-theme=light]{color-scheme:light}
-:root[data-theme=dark]{color-scheme:dark}
-*{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
-h1,h2,h3{font-family:"Space Grotesk",Inter,system-ui,sans-serif;font-weight:600;letter-spacing:-.02em;margin:0}
-.band{padding-block:clamp(24px,3.5vw,48px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
-.in{max-width:1240px;margin:0 auto}
-.top{background:var(--strip);color:#fff;margin-top:calc(-1*env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + 2.5rem)}
-.top h1{font-size:clamp(30px,4.2vw,46px);line-height:1.05;max-width:18ch}
-.top p{margin:12px 0 0;max-width:62ch;font-size:17px;color:#dfe6ff}
-.key{display:flex;flex-wrap:wrap;gap:10px 22px;margin:0 0 20px;font-size:14px;color:var(--muted)}
-.key span{display:inline-flex;align-items:center;gap:8px}
-.key .mk{position:static}
-.zones{display:grid;grid-template-columns:repeat(auto-fit,minmax(214px,1fr));gap:12px}
-.zone{background:var(--zone);border-radius:8px;padding:16px 14px 6px}
-.zone h2{font-size:19px;line-height:1.2;display:flex;justify-content:space-between;gap:8px;margin-bottom:14px}
-.zone h2 .n{color:var(--ai);margin-right:6px}
-.zone h2 .go{color:var(--muted);font-weight:500}
-.route{list-style:none;margin:0;padding:0;position:relative}
-.route::before{content:"";position:absolute;left:8px;top:8px;bottom:22px;width:2px;background:var(--ink);opacity:.55}
-.stop{position:relative;padding:0 0 14px 30px}
-.mk{position:absolute;left:0;top:3px;width:18px;height:18px;border:2px solid var(--ink);background:var(--card);flex:none}
-.ai .mk,.mk.ai{border-radius:50%;background:var(--ai);border-color:var(--ai)}
-.code .mk,.mk.code{border-radius:3px}
-.you .mk,.mk.you{transform:rotate(45deg) scale(.82);background:var(--you);border-color:var(--you)}
-.box b{display:block;font-weight:600;font-size:15px;line-height:1.3}
-.box p{margin:3px 0 0;font-size:14px;line-height:1.45;color:var(--muted)}
-.out{display:block;margin-top:5px;font-size:13.5px;font-weight:600}
-.out.y{color:var(--you)}
-.out.k{color:var(--ai)}
-.out.f{color:var(--ink)}
-.out a{color:inherit}
-.alt{background:var(--zone)}
-.sec-h{font-size:clamp(24px,3vw,32px);line-height:1.1;margin-bottom:6px}
-.sec-p{margin:0 0 20px;color:var(--muted);max-width:66ch}
-.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:14px}
-.panel{background:var(--card);border:1px solid var(--rule);border-radius:8px;padding:18px}
-.panel h3{font-size:19px;margin-bottom:4px}
-.panel .sub{margin:0 0 10px;font-size:14px;color:var(--muted)}
-.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:12px;border-top:1px solid var(--rule);padding:9px 0;font-size:15px}
-.row span:last-child{font-weight:600}
-.row .y{color:var(--you)}
-.trig{font-size:15px;padding:10px 12px;border-radius:6px;background:var(--zone);margin-bottom:12px}
-.opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:14px}
-.opts div{border:2px solid var(--ai);border-radius:6px;padding:9px 10px;font-weight:600;font-size:15px;line-height:1.3}
-.opts div.y{border-color:var(--you);color:var(--you)}
-.rules{list-style:none;margin:0;padding:0}
-.rules li{position:relative;padding:8px 0 8px 22px;border-top:1px solid var(--rule);font-size:15px}
-.rules li::before{content:"";position:absolute;left:2px;top:15px;width:8px;height:8px;background:var(--ink);border-radius:2px}
-.who{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:14px}
-.who h3{display:flex;align-items:center;gap:10px;font-size:20px;margin-bottom:4px}
-.who h3 .mk{position:static}
-.who ul{list-style:none;margin:8px 0 0;padding:0}
-.who li{border-top:1px solid var(--rule);padding:8px 0;font-size:15px}
-.who li b{font-weight:600}
-footer{font-size:14px;color:var(--muted)}
-@media(max-width:600px){.opts{grid-template-columns:minmax(0,1fr)}.top p{font-size:16px}}
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1.25rem; line-height: 1.6; color: #222; background: #fff; }
+  h1 { font-size: 1.6rem; font-weight: 500; } h2 { font-size: 1.25rem; font-weight: 500; margin-top: 2rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 0.95rem; }
+  th, td { border: 1px solid #ddd; padding: 0.45rem 0.6rem; text-align: left; vertical-align: top; }
+  th { background: #f4f3ef; font-weight: 500; }
+  code { background: #f4f3ef; padding: 0.05rem 0.3rem; border-radius: 4px; font-size: 0.9em; }
+  .note { color: #555; font-size: 0.95rem; }
+  svg { display: block; margin: 1rem auto; max-width: 680px; }
+  svg .t, svg .th, svg .ts { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  svg .th { font-size: 14px; font-weight: 500; fill: #222; } svg .ts { font-size: 12px; fill: #555; }
+  svg .box { fill: #f1efe8; stroke: #888780; } svg .ai { fill: #eeedfe; stroke: #534ab7; } svg .you { fill: #e1f5ee; stroke: #0f6e56; }
+  svg .ai + .th, svg .ai ~ .th { fill: #3c3489; } svg .ai ~ .ts { fill: #534ab7; }
+  svg .you ~ .th { fill: #085041; } svg .you ~ .ts { fill: #0f6e56; }
+  svg .arr { stroke: #888780; stroke-width: 1.5; fill: none; }
 </style>
 </head>
 <body>
-<header class="band top"><div class="in">
-<h1>How a task moves through AI Taskyard</h1>
-<p>Five stages, left to right. The marker beside each step shows who does it.</p>
-</div></header>
+<h1>How AI Taskyard works</h1>
+<p>AI Taskyard takes coding tasks, has AI tools do them in separate copies of your project, checks the work several ways, and hands you a branch to review. It never pushes or merges for you.</p>
 
-<section class="band"><div class="in">
-<div class="key">
-<span><i class="mk ai"></i>AI agent</span>
-<span><i class="mk code"></i>Plain code, no AI</span>
-<span><i class="mk you"></i>You</span>
-</div>
-
-<div class="zones">
-
-<div class="zone"><h2><span><span class="n">1</span>Come in</span><span class="go">→</span></h2>
-<ol class="route">
-<li class="stop you"><i class="mk"></i><div class="box"><b>Anyone sends a task</b><p>Typed text, PDF, Word file, email. More sources later.</p></div></li>
-<li class="stop code"><i class="mk"></i><div class="box"><b>Intake adapter</b><p>Pulls out the text and keeps the original file.</p></div></li>
-<li class="stop code"><i class="mk"></i><div class="box"><b>Trusted source?</b><p>Your command line or your folder: starts now.</p><span class="out y">Anything else → waits for your OK</span></div></li>
-<li class="stop ai"><i class="mk"></i><div class="box"><b>Split if needed</b><p>Cheap model, no tools. One input asking for 3 things becomes 3 tasks.</p></div></li>
-</ol></div>
-
-<div class="zone"><h2><span><span class="n">2</span>Get ready</span><span class="go">→</span></h2>
-<ol class="route">
-<li class="stop code"><i class="mk"></i><div class="box"><b>Readiness check</b><p>Repo, tools, settings and limits in place. Problems stop here, before any AI time.</p></div></li>
-<li class="stop code"><i class="mk"></i><div class="box"><b>Baseline test run</b><p>Records tests that already fail, so nobody chases them.</p></div></li>
-<li class="stop code"><i class="mk"></i><div class="box"><b>Knowledge lookup</b><p>Finds useful facts from past tasks.</p></div></li>
-<li class="stop ai"><i class="mk"></i><div class="box"><b>Orchestrator plans</b><p>Strongest model, high effort. Goal, "done when" list, steps.</p><span class="out y">Task unclear → asks you</span></div></li>
-<li class="stop code"><i class="mk"></i><div class="box"><b>Plan check</b><p>Missing goal or "done when" list? Nothing starts.</p></div></li>
-</ol></div>
-
-<div class="zone"><h2><span><span class="n">3</span>Do the work</span><span class="go">→</span></h2>
-<ol class="route">
-<li class="stop ai"><i class="mk"></i><div class="box"><b>Worker</b><p>One per task, in its own copy of the repo, on its own branch.</p></div></li>
-<li class="stop code"><i class="mk"></i><div class="box"><b>Startup check</b><p>Did it really start?</p><span class="out y">Stuck on sign-in → you</span></div></li>
-<li class="stop code"><i class="mk"></i><div class="box"><b>Watcher, every 2 min</b><p>Quiet for 10 min wakes the orchestrator. Long tasks get a check-in every 30 min.</p></div></li>
-<li class="stop ai"><i class="mk"></i><div class="box"><b>Worker has a question</b><p>Orchestrator answers first.</p><span class="out y">Can't answer → you</span></div></li>
-<li class="stop code"><i class="mk"></i><div class="box"><b>Decision queue</b><p>Orchestrator gets one batch at a time, never five calls at once.</p></div></li>
-</ol></div>
-
-<div class="zone"><h2><span><span class="n">4</span>Check</span><span class="go">→</span></h2>
-<ol class="route">
-<li class="stop code"><i class="mk"></i><div class="box"><b>Evidence check</b><p>Report written, commits made, nothing touched outside allowed files.</p></div></li>
-<li class="stop ai"><i class="mk"></i><div class="box"><b>Verifier</b><p>Different model. Sees the task and the change, not the worker's notes. Runs tests itself.</p><span class="out f">Fail → <a href="#fail">when something fails</a></span></div></li>
-<li class="stop code"><i class="mk"></i><div class="box"><b>Tests again, by code</b><p>No new failures compared with the baseline.</p></div></li>
-<li class="stop you"><i class="mk"></i><div class="box"><b>High-risk task?</b><p>Needs your approval before it counts as done.</p></div></li>
-<li class="stop code"><i class="mk"></i><div class="box"><b>Close check</b><p>No open questions, child tasks or sign-off left. Then it's done.</p></div></li>
-</ol></div>
-
-<div class="zone"><h2><span><span class="n">5</span>Finish and learn</span></h2>
-<ol class="route">
-<li class="stop you"><i class="mk"></i><div class="box"><b>Branch ready</b><p>You review and merge. AI Taskyard never pushes or deploys.</p></div></li>
-<li class="stop ai"><i class="mk"></i><div class="box"><b>Librarian</b><p>Writes up to 5 short facts. New facts start as drafts.</p><span class="out k">↺ Used by knowledge lookup next time</span></div></li>
-<li class="stop you"><i class="mk"></i><div class="box"><b>Facts confirmed</b><p>By you or the verifier. Facts from outside sources need you.</p></div></li>
-<li class="stop code"><i class="mk"></i><div class="box"><b>Daily log</b><p>What came in, what's done, what needs you and how long it has waited.</p></div></li>
-<li class="stop code"><i class="mk"></i><div class="box"><b>Status screen</b><p>One command: open tasks, what needs you, health.</p></div></li>
-</ol></div>
-
-</div>
-</div></section>
-
-<section class="band alt" id="fail"><div class="in">
-<h2 class="sec-h">When something fails</h2>
-<p class="sec-p">Two kinds of trouble, handled differently. The expensive model is only called when a judgement is needed.</p>
-<div class="two">
-<div class="panel">
-<h3>Machine trouble</h3>
-<p class="sub">Code fixes it, no AI. The fix is always the same.</p>
-<div class="row"><span>Crash or timeout</span><span>Retry once</span></div>
-<div class="row"><span>Rate limit</span><span>Wait longer each try, up to 30 min</span></div>
-<div class="row"><span>Sign-in or permission prompt</span><span class="y">Pause that tool, ask you</span></div>
-<div class="row"><span>Disk full</span><span class="y">Pause all work, ask you</span></div>
-<div class="row"><span>Still failing</span><span class="y">Ask you, with the error</span></div>
-</div>
-<div class="panel">
-<h3>Work trouble</h3>
-<p class="sub">The orchestrator decides.</p>
-<div class="trig">Worker stuck, stalled, or the verifier said fail</div>
-<div class="opts">
-<div>Retry with guidance</div>
-<div>Re-plan or split</div>
-<div>Switch to another model</div>
-<div class="y">Ask you</div>
-</div>
-<ul class="rules">
-<li>First verifier fail goes straight back to the worker, with the verdict.</li>
-<li>Three tries at most, then it comes to you.</li>
-<li>Branch, logs and notes are always kept for you to look at.</li>
+<h2>Where tasks come from</h2>
+<p>Not only email and the inbox folder. There are three ways in:</p>
+<table>
+  <tr><th>Way in</th><th>How</th><th>What it reads</th><th>Needs your OK?</th></tr>
+  <tr><td><b>By hand</b> (command line)</td><td><code>ai-taskyard add "Fix the login page" --project shop</code></td><td>What you type, plus an optional file with <code>--file</code>: text, Markdown, Word (.docx) or PDF</td><td>No (trusted)</td></tr>
+  <tr><td><b>Inbox folder</b></td><td>Drop a file into the <code>inbox</code> folder of your workspace</td><td>.txt, .md, Word (.docx), PDF</td><td>No (trusted by default)</td></tr>
+  <tr><td><b>Email folder</b></td><td>Send an email to the mailbox it watches</td><td>The body, then each attachment (text, Markdown, Word, PDF) and any forwarded email</td><td>Yes: each email task waits for <code>approve</code></td></tr>
+</table>
+<ul class="note">
+  <li>PDF needs the PDF add-on; <code>ai-taskyard doctor</code> says if it's missing. A PDF that is only a scanned picture has no text; you're told and the file is kept.</li>
+  <li>Old Word files (.doc) aren't read, only .docx.</li>
+  <li>Long inputs are cut at 100,000 characters for the AI. The whole original is always kept with the task.</li>
 </ul>
-</div>
-</div>
-</div></section>
 
-<section class="band"><div class="in">
-<h2 class="sec-h">Who does what</h2>
-<p class="sec-p">AI only where judgement is needed. Everything mechanical is plain code: fast, free, same answer every time.</p>
-<div class="who">
-<div class="panel"><h3><i class="mk ai"></i>AI agents</h3>
-<ul>
-<li><b>Orchestrator</b>: plans and decides. Strongest model.</li>
-<li><b>Worker</b>: does the task.</li>
-<li><b>Verifier</b>: checks it. Ideally a different model.</li>
-<li><b>Librarian</b>: writes down what was learned.</li>
-</ul></div>
-<div class="panel"><h3><i class="mk code"></i>Plain code</h3>
-<ul>
-<li><b>Intake adapters</b>: text, PDF, Word, email.</li>
-<li><b>Readiness check</b> and baseline tests.</li>
-<li><b>Watcher</b>: checks running workers.</li>
-<li><b>Plan, evidence and close checks</b>.</li>
-<li><b>Daily log</b>.</li>
-</ul></div>
-<div class="panel"><h3><i class="mk you"></i>You</h3>
-<ul>
-<li>Approve tasks from outside sources.</li>
-<li>Answer questions the orchestrator can't.</li>
-<li>Approve high-risk work.</li>
-<li>Review and merge finished branches.</li>
-<li>Confirm facts from outside sources.</li>
-</ul></div>
-</div>
-</div></section>
+<h2>The complete flow</h2>
+<svg viewBox="0 0 680 1250" role="img" aria-label="AI Taskyard complete flow">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#888780" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<g><rect class="box" x="60" y="40" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="145" y="62" text-anchor="middle">Command line</text><text class="ts" x="145" y="82" text-anchor="middle">add, or add --file</text></g>
+<g><rect class="box" x="255" y="40" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="340" y="62" text-anchor="middle">Inbox folder</text><text class="ts" x="340" y="82" text-anchor="middle">.txt .md .docx .pdf</text></g>
+<g><rect class="box" x="450" y="40" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="535" y="62" text-anchor="middle">Email folder</text><text class="ts" x="535" y="82" text-anchor="middle">Body and attachments</text></g>
+<line x1="145" y1="96" x2="145" y2="122" class="arr" marker-end="url(#arrow)"/><line x1="340" y1="96" x2="340" y2="122" class="arr" marker-end="url(#arrow)"/><line x1="535" y1="96" x2="535" y2="122" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="box" x="60" y="124" width="560" height="56" rx="8" stroke-width="0.5"/><text class="th" x="340" y="146" text-anchor="middle">Read into text</text><text class="ts" x="340" y="166" text-anchor="middle">Text, Markdown, Word, PDF; the original is kept</text></g>
+<line x1="220" y1="180" x2="220" y2="206" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="you" x="60" y="208" width="320" height="56" rx="8" stroke-width="0.5"/><text class="th" x="220" y="230" text-anchor="middle">Your OK, if untrusted</text><text class="ts" x="220" y="250" text-anchor="middle">Email waits for approve</text></g>
+<line x1="220" y1="264" x2="220" y2="290" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="ai" x="60" y="292" width="320" height="56" rx="8" stroke-width="0.5"/><text class="th" x="220" y="314" text-anchor="middle">Splitter AI</text><text class="ts" x="220" y="334" text-anchor="middle">One task per request</text></g>
+<line x1="220" y1="348" x2="220" y2="374" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="box" x="60" y="376" width="320" height="56" rx="8" stroke-width="0.5"/><text class="th" x="220" y="398" text-anchor="middle">Queue</text><text class="ts" x="220" y="418" text-anchor="middle">Task IDs like T-0001</text></g>
+<line x1="220" y1="432" x2="220" y2="458" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="box" x="60" y="460" width="320" height="56" rx="8" stroke-width="0.5"/><text class="th" x="220" y="482" text-anchor="middle">Preflight</text><text class="ts" x="220" y="502" text-anchor="middle">Repo, tools, disk, baseline tests</text></g>
+<line x1="220" y1="516" x2="220" y2="542" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="ai" x="60" y="544" width="320" height="56" rx="8" stroke-width="0.5"/><text class="th" x="220" y="566" text-anchor="middle">Orchestrator plans</text><text class="ts" x="220" y="586" text-anchor="middle">Steps, done-when items, risk</text></g>
+<line x1="220" y1="600" x2="220" y2="626" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="ai" x="60" y="628" width="320" height="56" rx="8" stroke-width="0.5"/><text class="th" x="220" y="650" text-anchor="middle">Worker AI</text><text class="ts" x="220" y="670" text-anchor="middle">Codes in its own worktree</text></g>
+<line x1="220" y1="684" x2="220" y2="710" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="box" x="60" y="712" width="320" height="56" rx="8" stroke-width="0.5"/><text class="th" x="220" y="734" text-anchor="middle">Evidence check</text><text class="ts" x="220" y="754" text-anchor="middle">Commits, report, paths, secrets</text></g>
+<line x1="220" y1="768" x2="220" y2="794" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="ai" x="60" y="796" width="320" height="56" rx="8" stroke-width="0.5"/><text class="th" x="220" y="818" text-anchor="middle">Verifier AI</text><text class="ts" x="220" y="838" text-anchor="middle">Judges each done-when item</text></g>
+<line x1="220" y1="852" x2="220" y2="878" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="box" x="60" y="880" width="320" height="56" rx="8" stroke-width="0.5"/><text class="th" x="220" y="902" text-anchor="middle">Your project's tests</text><text class="ts" x="220" y="922" text-anchor="middle">No new failing tests</text></g>
+<line x1="220" y1="936" x2="220" y2="962" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="box" x="60" y="964" width="320" height="56" rx="8" stroke-width="0.5"/><text class="th" x="220" y="986" text-anchor="middle">Close check</text><text class="ts" x="220" y="1006" text-anchor="middle">High risk waits for sign-off</text></g>
+<line x1="220" y1="1020" x2="220" y2="1046" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="you" x="60" y="1048" width="320" height="56" rx="8" stroke-width="0.5"/><text class="th" x="220" y="1070" text-anchor="middle">Done: a branch for you</text><text class="ts" x="220" y="1090" text-anchor="middle">You review and merge</text></g>
+<line x1="220" y1="1104" x2="220" y2="1130" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="ai" x="60" y="1132" width="320" height="56" rx="8" stroke-width="0.5"/><text class="th" x="220" y="1154" text-anchor="middle">Librarian AI</text><text class="ts" x="220" y="1174" text-anchor="middle">Saves facts for next tasks</text></g>
+<line x1="380" y1="740" x2="418" y2="740" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="box" x="420" y="712" width="220" height="56" rx="8" stroke-width="0.5"/><text class="th" x="530" y="734" text-anchor="middle">A check fails</text><text class="ts" x="530" y="754" text-anchor="middle">Evidence, verifier or tests</text></g>
+<path d="M530 712 L530 656 L382 656" class="arr" marker-end="url(#arrow)"/>
+<line x1="530" y1="768" x2="530" y2="794" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="box" x="420" y="796" width="220" height="56" rx="8" stroke-width="0.5"/><text class="th" x="530" y="818" text-anchor="middle">First time: worker again</text><text class="ts" x="530" y="838" text-anchor="middle">With notes on what failed</text></g>
+<line x1="530" y1="852" x2="530" y2="878" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="ai" x="420" y="880" width="220" height="56" rx="8" stroke-width="0.5"/><text class="th" x="530" y="902" text-anchor="middle">Orchestrator decides</text><text class="ts" x="530" y="922" text-anchor="middle">Retry with advice, or stop</text></g>
+<line x1="530" y1="936" x2="530" y2="962" class="arr" marker-end="url(#arrow)"/>
+<g><rect class="you" x="420" y="964" width="220" height="56" rx="8" stroke-width="0.5"/><text class="th" x="530" y="986" text-anchor="middle">Waits for you</text><text class="ts" x="530" y="1006" text-anchor="middle">retry, answer or cancel</text></g>
+<g><rect class="ai" x="60" y="1210" width="16" height="16" rx="4" stroke-width="0.5"/><text class="ts" x="84" y="1222">AI step</text></g>
+<g><rect class="you" x="170" y="1210" width="16" height="16" rx="4" stroke-width="0.5"/><text class="ts" x="194" y="1222">You</text></g>
+<g><rect class="box" x="250" y="1210" width="16" height="16" rx="4" stroke-width="0.5"/><text class="ts" x="274" y="1222">Plain code, no AI</text></g>
+</svg>
 
-<footer class="band"><div class="in">Matches SPEC.md v0.7, approved 4 December 2026.</div></footer>
+<h2>Step by step</h2>
+<ol>
+  <li><b>Setup, once.</b> <code>ai-taskyard init</code> creates your workspace: <code>config.toml</code> (your projects, test commands and AI tools), the inbox, task folders, the knowledge base and <code>state.db</code>. <code>ai-taskyard doctor</code> checks everything is ready.</li>
+  <li><b>A task comes in</b> one of the three ways above and is read into plain text, with the original kept. If one input asks for several separate things, the <b>splitter</b> (a small AI step) makes one task per request. Text you type with <code>add</code>, and files written in the task format, are never split. Each task gets an ID like <code>T-0001</code> and joins the queue.</li>
+  <li><b><code>ai-taskyard run</code></b> takes each task through these steps, up to 2 at a time by default:
+    <ul>
+      <li><b>Preflight</b> (plain code): checks the repo, the AI tools and disk space, and runs your tests once on the untouched code to know what already fails.</li>
+      <li><b>Knowledge lookup</b> (plain code): finds facts from past tasks that match this one.</li>
+      <li><b>Orchestrator</b> (the lead AI): writes a plan with the goal, the "done when" items, the steps and a risk level. It can split a big task into child tasks. If the task is unclear, it asks you.</li>
+      <li><b>Plan check</b> (plain code): a plan missing its goal, "done when" items or steps goes back to the orchestrator once; nothing starts without one.</li>
+      <li><b>Worker</b> (AI): codes in its own copy of the project (a git worktree) on its own branch, commits, and writes a report. Your main checkout is never touched.</li>
+      <li><b>Evidence check</b> (plain code): there's a report and at least one commit; no forbidden files changed; no passwords or keys committed; nothing written into AI Taskyard's own <code>.task/</code> folder.</li>
+      <li><b>Verifier</b> (a second, independent AI): checks each "done when" item without seeing the worker's report.</li>
+      <li><b>Your tests</b> run on the worker's code: no test may fail that passed before.</li>
+      <li><b>Close check</b>: all passed, and the branch is still what was checked. High-risk work waits for your <code>signoff</code>.</li>
+      <li><b>Done</b>: a branch for you to review and merge.</li>
+      <li><b>Librarian</b> (AI): saves short facts it learned, which later tasks get in their prompts.</li>
+    </ul>
+  </li>
+</ol>
+
+<h2>When something goes wrong</h2>
+<ul>
+  <li><b>A failed check:</b> the first time, the task goes back to the worker with notes. After that the orchestrator decides: retry with advice, re-plan or split the task, switch the worker to another AI tool (<code>worker_fallback</code>), or hand it to you. A worker gets 3 tries at most (<code>max_worker_attempts</code>), then the task comes to you. Its branch, logs and notes are always kept.</li>
+  <li><b>A question:</b> an unsure worker asks; the orchestrator answers if it can, otherwise you answer with <code>ai-taskyard answer T-0005 --text "..."</code>.</li>
+  <li><b>The watcher</b> catches a run stuck at a prompt or silent for 10 minutes, and the orchestrator checks in every 30 minutes.</li>
+  <li><b>AI tool problems</b>, by fixed rules: a crash is retried once; a rate limit is waited out (1, 2, 4, 8 minutes...); a sign-in problem pauses that tool until you fix it; a nearly full disk pauses new work.</li>
+  <li><b>If AI Taskyard itself stops</b> (a crash or a reboot), the next <code>run</code> stops anything left running and puts the task back in the queue.</li>
+</ul>
+
+<h2>Who does what</h2>
+<p>AI only where a judgement is needed. Everything mechanical is plain code: fast, free, and the same answer every time.</p>
+<table>
+  <tr><th>AI</th><th>Plain code</th><th>You</th></tr>
+  <tr>
+    <td><b>Splitter</b>: one task per request<br><b>Orchestrator</b>: plans and decides (your strongest model)<br><b>Worker</b>: does the task<br><b>Verifier</b>: checks it (ideally a different model)<br><b>Librarian</b>: writes down what was learned</td>
+    <td>Reading inputs (text, Markdown, Word, PDF, email)<br>Preflight and baseline tests<br>Knowledge lookup<br>The watcher<br>Plan, evidence and close checks<br>Running your tests<br>Status screen and daily log</td>
+    <td>Approve tasks from untrusted sources (email)<br>Answer questions the orchestrator can't<br>Sign off high-risk work<br>Review and merge finished branches<br>Confirm facts from untrusted sources</td>
+  </tr>
+</table>
+
+<h2>Seeing how things stand</h2>
+<p><code>ai-taskyard status</code> is one screen: whether <code>run</code> is going, what needs you (oldest first, with the command for each), the AI runs going now, the health of each source, and today's usage. While <code>run</code> is going it also keeps a <b>daily log</b>, <code>daily/YYYY-MM-DD.md</code> in your workspace: what came in, what's done, and what needs you and for how long.</p>
+
+<h2>Your commands</h2>
+<table>
+  <tr><th>Command</th><th>What it does</th></tr>
+  <tr><td><code>init</code>, <code>doctor</code></td><td>Create the workspace; check that everything is ready</td></tr>
+  <tr><td><code>add</code></td><td>Add a task by hand (optionally from a file)</td></tr>
+  <tr><td><code>run</code>, <code>run --once</code></td><td>Work through the queue (until Ctrl-C, or until nothing is left to do without you)</td></tr>
+  <tr><td><code>status</code>, <code>list</code>, <code>show</code>, <code>log</code></td><td>See what needs you, your tasks, one task in full, and the daily log</td></tr>
+  <tr><td><code>approve</code>, <code>reject</code></td><td>Let a waiting task in (an email, say), or not</td></tr>
+  <tr><td><code>answer</code></td><td>Answer a worker's question</td></tr>
+  <tr><td><code>stop</code>, <code>retry</code>, <code>cancel</code>, <code>cleanup</code></td><td>Stop a task, put it back in the queue, give up on it, remove its worktree and branch</td></tr>
+  <tr><td><code>signoff</code>, <code>send-back</code></td><td>Accept high-risk work, or send it back with notes</td></tr>
+  <tr><td><code>facts</code></td><td>List, show, confirm or retire what the librarian learned</td></tr>
+</table>
+<p class="note">Matches SPEC.md v0.8, approved 6 December 2026.</p>
 </body>
 </html>
