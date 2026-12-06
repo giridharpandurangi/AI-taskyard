@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -377,11 +379,19 @@ def _remove_link(path: Path) -> None:
 # --- what changed on a branch ------------------------------------------------------------------
 
 
+MAX_CHECKED_DIFF = 50_000_000  # bytes of diff the evidence check reads; more is too big
+
+
+class DiffTooBig(WorktreeError):
+    """The change is too big to read through."""
+
+
 @dataclass
 class AddedLine:
     path: str
     line: int
     text: str
+    commit: str = ""  # the commit that added it, when reading commit by commit
 
 
 def commit_count(repo: Path, base: str, head: str) -> int:
@@ -397,29 +407,135 @@ def changed_files(repo: Path, base: str, head: str) -> list[str]:
     return [name for name in result.stdout.split("\0") if name]
 
 
-def added_lines(repo: Path, base: str, head: str) -> list[AddedLine]:
-    """The lines added between two commits, with their file and line number."""
-    result = git(
-        ["diff", "--no-renames", "--no-color", "--no-ext-diff", "-U0", base, head],
-        cwd=repo,
-        timeout_s=600,
-    )
-    if not result.ok:
-        raise WorktreeError(f"couldn't read the diff: {result.stderr.strip()}")
-    found: list[AddedLine] = []
-    path, number = "", 0
-    for line in result.stdout.splitlines():
-        if line.startswith("+++ "):
-            target = line[4:]
-            path = target[2:] if target.startswith("b/") else ""
-        elif line.startswith("@@"):
-            # @@ -a,b +c,d @@: added lines start at line c
-            plus = line.split("+", 1)[1].split(" ", 1)[0]
-            number = int(plus.split(",", 1)[0] or 0)
-        elif line.startswith("+") and path:
-            found.append(AddedLine(path, number, line[1:]))
-            number += 1
-    return found
+# How the diffs below are asked for: exact file names (not quoted for being non-English),
+# a/ and b/ in front of them whatever your git settings say, and no programs of the project's
+# own (external diff or textconv drivers) run.
+_PLAIN_DIFF = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"]
+_EXACT_NAMES = ["-c", "core.quotePath=false"]
+
+
+def added_lines(repo: Path, base: str, head: str) -> Iterator[AddedLine]:
+    """The lines added between two commits, with their file and line number, read as git
+    writes them. Raises DiffTooBig past MAX_CHECKED_DIFF bytes."""
+    args = [*_EXACT_NAMES, "diff", *_PLAIN_DIFF, "--no-renames", "-U0", base, head]
+    yield from _added(_git_lines(args, repo, MAX_CHECKED_DIFF))
+
+
+def _added(lines: Iterable[bytes]) -> Iterator[AddedLine]:
+    """The added lines in a `-U0` diff. Header lines are read only between hunks, and each
+    hunk's line counts say where it ends, so an added line that looks like a header (`++ x`
+    shows as `+++ x`) is still an added line."""
+    commit, path, number = "", "", 0
+    removed = added = 0  # lines of the current hunk still to come
+    for raw in lines:
+        line = raw.decode("utf-8", errors="replace").removesuffix("\n").removesuffix("\r")
+        if removed or added:
+            if line.startswith("+") and added:
+                if path:
+                    yield AddedLine(path, number, line[1:], commit)
+                number += 1
+                added -= 1
+            elif line.startswith("-") and removed:
+                removed -= 1
+            continue  # anything else is "\ No newline at end of file"
+        if line.startswith("\0"):  # git log's line for each commit (see added_by_commit)
+            commit, path = line[1:].strip(), ""
+        elif line.startswith("diff "):
+            path = ""
+        elif line.startswith("+++ "):
+            path = _diff_path(line[4:])
+        elif hunk := _HUNK.match(line):
+            removed = int(hunk.group(1) or 1)
+            number = int(hunk.group(2))
+            added = int(hunk.group(3) or 1)
+
+
+_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13}
+
+
+def _diff_path(target: str) -> str:
+    """The file a `+++ ` line names, or "" for /dev/null (a deleted file)."""
+    target = target.removesuffix("\t")  # git adds a tab after a name with a space in it
+    if target.startswith('"'):  # quoted: it has a quote, backslash or control character
+        target = _unquote(target)
+    return target[2:] if target.startswith("b/") else ""
+
+
+def _unquote(text: str) -> str:
+    """A name as git quotes it ("b/a\\"b.txt", octal for other bytes), unquoted."""
+    body = text[1:-1] if len(text) > 1 and text.endswith('"') else text[1:]
+    out = bytearray()
+    index = 0
+    while index < len(body):
+        char = body[index]
+        index += 1
+        if char != "\\" or index == len(body):
+            out += char.encode("utf-8")
+            continue
+        code = body[index]
+        if code in "01234567":
+            digits = body[index : index + 3]
+            out.append(int(digits, 8) & 0xFF)
+            index += len(digits)
+        else:
+            out.append(_ESCAPES.get(code, ord(code) if code.isascii() else 63))
+            index += 1
+    return out.decode("utf-8", errors="replace")
+
+
+def _git_lines(
+    args: list[str], cwd: Path, max_bytes: int, timeout_s: float = 600
+) -> Iterator[bytes]:
+    """Run git and give its output line by line as it comes, never holding more than a line.
+    Raises DiffTooBig once more than `max_bytes` has come, WorktreeError if git fails."""
+    program = shutil.which("git")
+    if program is None:
+        raise WorktreeError("git is not installed or not on PATH")
+    with tempfile.TemporaryFile() as errors:
+        try:
+            proc = subprocess.Popen(
+                [program, *args],
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                env=child_env({"GIT_TERMINAL_PROMPT": "0"}),
+            )
+        except OSError as exc:
+            raise WorktreeError(str(exc)) from exc
+        assert proc.stdout is not None
+        timed_out = threading.Event()
+
+        def stop() -> None:
+            timed_out.set()
+            proc.kill()
+
+        timer = threading.Timer(timeout_s, stop)
+        timer.start()
+        read = 0
+        try:
+            while line := proc.stdout.readline(max_bytes - read + 1):
+                read += len(line)
+                if read > max_bytes:
+                    raise DiffTooBig(
+                        f"the change is too big to check (more than {max_bytes // 1_000_000} MB "
+                        "of diff); a file that big belongs outside the repository"
+                    )
+                yield line
+            proc.wait()
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+        if timed_out.is_set():
+            raise WorktreeError(f"git took longer than {timeout_s:g}s")
+        if proc.returncode != 0:
+            errors.seek(0)
+            message = errors.read().decode("utf-8", errors="replace").strip()
+            raise WorktreeError(f"couldn't read the diff: {message or 'git failed'}")
 
 
 def diff_text(repo: Path, base: str, head: str, limit: int = 60_000) -> str:
@@ -444,13 +560,24 @@ def worktree_diff(repo: Path, worktree: Path, base: str, limit: int = 60_000) ->
 
 
 def _diff(cwd: Path, revisions: list[str], limit: int, options: list[str] | None = None) -> str:
-    plain = [*(options or []), "diff", "--no-color", "--no-ext-diff", "--no-textconv"]
+    """The summary and diff, read only as far as `limit`: git is stopped there."""
+    plain = [*(options or []), "diff", *_PLAIN_DIFF]
     stat = git([*plain, "--stat", *revisions], cwd=cwd)
-    full = git([*plain, *revisions], cwd=cwd, timeout_s=600)
-    text = stat.stdout.rstrip() + "\n\n" + full.stdout
+    text = stat.stdout.rstrip() + "\n\n"
+    wanted = max(limit - len(text), 0) * 4 + 4  # bytes: a character is at most 4
+    data = bytearray()
+    cut = False
+    try:
+        for line in _git_lines([*plain, *revisions], cwd, wanted):
+            data += line
+    except DiffTooBig:
+        cut = True
+    except WorktreeError as exc:
+        text += f"({exc})"
+    text += data.decode("utf-8", errors="replace")
     if len(text) > limit:
-        text = text[:limit] + f"\n\n[... diff cut here: {len(text) - limit} more characters ...]"
-    return text
+        text, cut = text[:limit], True
+    return text + ("\n\n[... diff cut here ...]" if cut else "")
 
 
 def _same(a: Path, b: Path) -> bool:

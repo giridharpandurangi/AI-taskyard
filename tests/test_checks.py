@@ -1,10 +1,12 @@
 import json
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+from ai_taskyard import worktrees
 from ai_taskyard.checks import (
     SPLIT_DONE,
     SPLIT_IS_CHILD,
@@ -239,6 +241,76 @@ def test_evidence_check_rejects_a_change_to_the_task_folder(project):
     ]
     assert path_matches(".TASK/verdict.json", "/.task")
     assert not path_matches("docs/.task/notes.md", "/.task")
+
+
+KEY = "AKIA" + "ABCDEFGHIJKLMNOP"  # built from pieces so this file holds no real-looking key
+
+
+def commit_to_index(repo: Path, name: str, text: str) -> str:
+    """Commit a file through git's index only, so its name needn't be valid on this system."""
+    blob = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"],
+        input=text,
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    # Windows git refuses such names unless told the working tree won't hold them.
+    no_check = ["-c", "core.protectNTFS=false"]
+    git(*no_check, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}", cwd=repo)
+    git("commit", "-q", "-m", f"add {name}", cwd=repo)
+    return git("rev-parse", "HEAD", cwd=repo).strip()
+
+
+def test_evidence_check_reads_every_file_name_git_may_quote(project):
+    """Security audit F-28: names git quotes, or writes with a tab after, were skipped."""
+    base, head = base_and_head(
+        project, {"données.env": f"A={KEY}\n", "with space.env": f"B={KEY}\n"}
+    )
+    head = commit_to_index(project.path, 'odd"name\\x.env', f"C={KEY}\n")
+    result = evidence_check(project, base, head, "Did it.")
+    assert sorted(result.problems) == [
+        f"{name} line 1 looks like it contains a secret (AWS access key)"
+        for name in ("données.env", 'odd"name\\x.env', "with space.env")
+    ]
+
+
+def test_evidence_check_reads_added_lines_that_look_like_headers(project):
+    """Security audit F-28: an added line starting '++ ' looked like the next file's header."""
+    text = "x\n++ counter\n+++ b/other.txt\n" + f"KEY = {KEY}\n"
+    base, head = base_and_head(project, {"notes.txt": text})
+    result = evidence_check(project, base, head, "Did it.")
+    assert result.problems == ["notes.txt line 4 looks like it contains a secret (AWS access key)"]
+
+
+def test_evidence_check_counts_lines_as_git_does(project):
+    """Only a newline ends a line: a form feed or a lone carriage return doesn't."""
+    base, head = base_and_head(project, {"page.txt": f"one\x0ctwo\rthree\r\n{KEY}\r\n"})
+    result = evidence_check(project, base, head, "Did it.")
+    assert result.problems == ["page.txt line 2 looks like it contains a secret (AWS access key)"]
+
+
+def test_evidence_check_ignores_the_users_diff_settings(project):
+    git("config", "diff.noprefix", "true", cwd=project.path)
+    git("config", "diff.mnemonicPrefix", "true", cwd=project.path)
+    git("config", "core.quotePath", "true", cwd=project.path)
+    base, head = base_and_head(project, {"c.py": f"KEY = '{KEY}'\n"})
+    result = evidence_check(project, base, head, "Did it.")
+    assert result.problems == ["c.py line 1 looks like it contains a secret (AWS access key)"]
+
+
+def test_evidence_check_fails_a_change_too_big_to_check(project, monkeypatch):
+    """Security audit F-14: the diff is read as it comes, and only up to a limit."""
+    monkeypatch.setattr(worktrees, "MAX_CHECKED_DIFF", 5_000)
+    base, head = base_and_head(project, {"big.txt": "line\n" * 2_000})
+    result = evidence_check(project, base, head, "Did it.")
+    assert result.problems == [
+        "the change is too big to check (more than 0 MB of diff); a file that big belongs "
+        "outside the repository"
+    ]
+    monkeypatch.setattr(worktrees, "MAX_CHECKED_DIFF", 50_000)
+    assert evidence_check(project, base, head, "Did it.").ok
 
 
 def test_evidence_check_without_commits(project):

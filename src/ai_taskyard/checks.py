@@ -34,6 +34,7 @@ from ai_taskyard.risk import HIGH, LEVELS
 from ai_taskyard.store import Baseline, Store
 from ai_taskyard.worktrees import (
     TASK_FOLDER,
+    DiffTooBig,
     WorktreeError,
     added_lines,
     changed_files,
@@ -293,12 +294,15 @@ def evidence_check(project: Project, base: str, head: str, report: str) -> Evide
                 f"it changes {path}: {TASK_FOLDER}/ is AI Taskyard's own folder, never part of "
                 "a change"
             )
-    for added in added_lines(project.path, base, head):
-        kinds = find_secrets(added.text)
-        if kinds:
-            result.problems.append(
-                f"{added.path} line {added.line} looks like it contains a secret ({kinds[0]})"
-            )
+    try:
+        for added in added_lines(project.path, base, head):
+            kinds = find_secrets(added.text)
+            if kinds:
+                result.problems.append(
+                    f"{added.path} line {added.line} looks like it contains a secret ({kinds[0]})"
+                )
+    except DiffTooBig as exc:
+        result.problems.append(str(exc))
     result.high_risk_paths = [
         path for path in changed if any(path_matches(path, r) for r in project.high_risk_paths)
     ]

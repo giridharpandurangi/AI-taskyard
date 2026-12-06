@@ -109,7 +109,8 @@ def test_what_changed_on_the_branch(setup):
     lines = [(a.path, a.line, a.text) for a in added_lines(project.path, work.base_commit, head)]
     assert lines == [("app.py", 2, "print('more')"), ("new.txt", 1, "a"), ("new.txt", 2, "b")]
     assert "new.txt" in diff_text(project.path, work.base_commit, head)
-    assert "cut here" in diff_text(project.path, work.base_commit, head, limit=10)
+    cut = diff_text(project.path, work.base_commit, head, limit=10)
+    assert cut.endswith("[... diff cut here ...]") and len(cut) < 40
 
 
 def test_cleanup_command(run, home, tmp_path):
