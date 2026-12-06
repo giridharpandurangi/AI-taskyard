@@ -54,6 +54,7 @@ TIMEOUT_S = 30  # to connect to the mail server, and for each of its replies
 MAX_EMAIL_BYTES = 25 * 1024 * 1024  # a bigger email is skipped, and you're told
 MAX_PER_CHECK = 20  # any more are taken at the next check, straight after
 MAX_FORWARD_DEPTH = 3  # forwarded emails inside forwarded emails
+MAX_ATTACHMENTS_READ = 50  # per email, forwarded ones in it included; all are kept
 LONGEST_REASON = 200  # characters of a mail server's error shown to you
 
 
@@ -361,15 +362,37 @@ class EmailAdapter:
 # --- the email's text ----------------------------------------------------------------------
 
 
-def email_text(message: EmailMessage, depth: int = 0) -> tuple[str, list[str]]:
+@dataclass
+class _ToRead:
+    """What is still to be read of one email, forwarded emails in it included."""
+
+    attachments: int = MAX_ATTACHMENTS_READ
+    chars: int = MAX_TEXT_CHARS
+    skipped: int = 0  # attachments not read, because the email already had enough
+
+
+def email_text(
+    message: EmailMessage, depth: int = 0, to_read: _ToRead | None = None
+) -> tuple[str, list[str]]:
     """The text of an email: its body, then a `## ` section for each attachment (and for each
     forwarded email attached). Also returns notes for you: attachments that can't be read, and
-    anything cut short."""
+    anything cut short. Attachments are read only until the email has as much text as a task
+    takes, so one full of small, tightly packed files can't take all the memory."""
+    to_read = to_read or _ToRead()
     notes: list[str] = []
+    body = _body(message, notes).strip()
+    to_read.chars -= len(body)
     sections = [
-        f"## {heading}\n\n{text}".rstrip() for heading, text in _attachments(message, notes, depth)
+        f"## {heading}\n\n{text}".rstrip()
+        for heading, text in _attachments(message, notes, depth, to_read)
     ]
-    text = "\n\n".join(filter(None, [_body(message, notes).strip(), *sections]))
+    text = "\n\n".join(filter(None, [body, *sections]))
+    if depth == 0 and to_read.skipped:
+        many = "s weren't" if to_read.skipped > 1 else " wasn't"
+        notes.append(
+            f"{to_read.skipped} more attachment{many} read: the email already had as much as a "
+            "task takes; the whole email is kept with the task"
+        )
     if depth == 0 and len(text) > MAX_TEXT_CHARS:
         text = text[:MAX_TEXT_CHARS]
         notes.append(
@@ -396,13 +419,15 @@ def _part_text(part: EmailMessage, notes: list[str]) -> str:
         return payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else ""
 
 
-def _attachments(message: EmailMessage, notes: list[str], depth: int) -> Iterator[tuple[str, str]]:
+def _attachments(
+    message: EmailMessage, notes: list[str], depth: int, to_read: _ToRead
+) -> Iterator[tuple[str, str]]:
     for index, part in enumerate(message.iter_attachments(), 1):
-        yield from _attachment(part, index, notes, depth)
+        yield from _attachment(part, index, notes, depth, to_read)
 
 
 def _attachment(
-    part: EmailMessage, index: int, notes: list[str], depth: int
+    part: EmailMessage, index: int, notes: list[str], depth: int, to_read: _ToRead
 ) -> Iterator[tuple[str, str]]:
     if part.get_content_type() == "message/rfc822":
         inner = part.get_content()
@@ -412,20 +437,25 @@ def _attachment(
         if depth + 1 >= MAX_FORWARD_DEPTH:
             notes.append(f"the forwarded email {subject!r} is too deeply nested to read")
             return
-        text, inner_notes = email_text(inner, depth + 1)
+        text, inner_notes = email_text(inner, depth + 1, to_read)
         notes.extend(inner_notes)
         lines = [f"{key}: {_shown(_header(inner, key))}" for key in ("From", "Date", "Subject")]
         yield f"Forwarded email: {subject}", "\n".join(lines) + "\n\n" + text
         return
     if part.is_multipart():
         for sub_index, sub in enumerate(part.iter_parts(), 1):
-            yield from _attachment(sub, index * 100 + sub_index, notes, depth)
+            yield from _attachment(sub, index * 100 + sub_index, notes, depth, to_read)
         return
     if part.get_content_disposition() != "attachment" and part.get("content-id"):
         return  # a picture shown inside the email's HTML (a logo, say), not an attachment
+    if to_read.attachments <= 0 or to_read.chars <= 0:
+        to_read.skipped += 1
+        return
+    to_read.attachments -= 1
     name = _attachment_name(part, index)
     payload = part.get_payload(decode=True)
     result = _read_bytes(name, payload if isinstance(payload, bytes) else b"")
+    to_read.chars -= len(result.text)
     if result.readable:
         if result.note:
             notes.append(f"{name}: {result.note}")

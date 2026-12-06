@@ -11,7 +11,9 @@ from ai_taskyard.intake import email_imap
 from ai_taskyard.intake.base import Intake
 from ai_taskyard.intake.email_imap import (
     CHECK_EVERY_S,
+    MAX_ATTACHMENTS_READ,
     EmailAdapter,
+    email_text,
     html_to_text,
     mailbox_name,
     title_and_project,
@@ -805,3 +807,30 @@ def test_html_to_text_takes_linear_time_on_nested_links():
     assert time.process_time() - started < 20  # quadratic took hours
     small = "<a href='https://a.example'>x <a href='https://b.example'>y</a></a> done"
     assert html_to_text(small) == "x y (https://b.example) (https://a.example) done"
+
+
+def test_an_email_full_of_attachments_is_read_only_as_far_as_a_task_takes(monkeypatch):
+    """Security audit NV-01: every attachment's text was read and held before the email's text
+    was cut, so a 25 MB email of small, tightly packed attachments took gigabytes."""
+    from email import message_from_bytes, policy
+
+    from ai_taskyard.intake.read.common import MAX_TEXT_CHARS
+
+    read = []
+    monkeypatch.setattr(email_imap, "read_file", lambda path: read.append(path) or read_file(path))
+
+    def text_of(attachments):
+        raw = make_email(body="See attached.", attachments=attachments)
+        return email_text(message_from_bytes(raw, policy=policy.default))
+
+    big = tuple((f"part{n}.txt", b"x" * 30_000, "text/plain") for n in range(80))
+    text, notes = text_of(big)
+    assert len(read) == 4  # 4 x 30,000 characters: already more than a task takes
+    assert len(text) == MAX_TEXT_CHARS
+    assert any(note.startswith("76 more attachments weren't read") for note in notes)
+
+    read.clear()
+    small = tuple((f"part{n}.txt", b"y", "text/plain") for n in range(60))
+    text, notes = text_of(small)
+    assert len(read) == MAX_ATTACHMENTS_READ
+    assert any(note.startswith("10 more attachments weren't read") for note in notes)
