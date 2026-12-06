@@ -22,7 +22,8 @@ failed_test_patterns = []        # optional: patterns with one (group) around a 
 
 # Runners start an AI tool. Replace the <...> placeholders with a real tool and model, or copy
 # ready-made blocks for Claude Code, Codex CLI or Gemini CLI from the presets/ folder of AI
-# Taskyard's source.
+# Taskyard's source. Give the prompt on stdin or in a file: with "arg" it goes on the
+# command line, where other accounts on this computer can read it while the tool runs.
 [runners.strong]
 type = "command"
 command = ["<agent-cli>", "--model", "<strongest-model>", "--effort", "high"]

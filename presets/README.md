@@ -71,7 +71,8 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md). In short:
 
 - one TOML file per tool, named after the tool, with runners named after it;
 - the prompt on stdin, or in a file, never as an argument, because on Windows an argument can be
-  misread when the tool is started through a `.cmd` or `.bat` file;
+  misread when the tool is started through a `.cmd` or `.bat` file, and other
+  accounts on the computer can read a running program's arguments;
 - the most restrictive permission mode that still lets the role write its answer, with a
   comment saying what it allows and what it needs;
 - a `version_command` so `doctor` and preflight can check the tool;

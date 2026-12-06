@@ -8,6 +8,8 @@
     startup_block_patterns = ["sign in", "log in", "trust this folder"]
 
 With `prompt = "arg"` the prompt is added as the last argument, or put where `{prompt}` appears.
+Other accounts on the computer can read a program's arguments while it runs (on Linux, in
+/proc), so "stdin" or "file" is better for a prompt with anything private in it.
 With `prompt = "file"` it is written to `.task/prompt-<role>.md` in the working folder, and that
 path is added the same way (or put where `{prompt_file}` appears).
 

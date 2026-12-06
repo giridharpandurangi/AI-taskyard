@@ -72,7 +72,8 @@ everything below.
    - A commented-out `# [roles]` block at the end that names a runner for every role.
 3. **Keep to these rules** (`tests/test_presets.py` checks most of them):
    - `prompt = "stdin"`, or `"file"`; never `"arg"`, because on Windows an argument can be
-     misread when the tool is started through a `.cmd` or `.bat` file;
+     misread when the tool is started through a `.cmd` or `.bat` file, and other
+     accounts on the computer can read a running program's arguments;
    - `version_command = ["TOOL", "--version"]`, so `doctor` and preflight can check the tool;
    - no `<placeholders>`: the preset works as it is, with the tool's default model;
    - no flag that skips the tool's permission checks or sandbox;
