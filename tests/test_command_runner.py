@@ -249,3 +249,16 @@ def test_a_program_left_in_the_working_folder_never_runs_instead_of_the_real_one
     never_look_in_the_current_folder()  # what importing AI Taskyard does
     found = shutil.which("git")
     assert found and Path(found).parent != work
+
+
+def test_an_ai_tool_leaves_nothing_running_when_it_ends(tmp_path):
+    """Security audit NV-09: a helper an AI tool left running when it ended kept going after
+    the run, in the task's worktree, and held the run's output open."""
+    from test_procs_and_worktrees import assert_stopped, program_with_a_helper
+
+    argv, pidfile = program_with_a_helper(tmp_path, 0)
+    started = time.monotonic()
+    result = run_and_wait(CommandRunner(CommandSpec(name="tool", command=argv)), request(tmp_path))
+    assert result.ok and "helper started" in result.output
+    assert time.monotonic() - started < 9  # didn't wait for the output to be let go
+    assert_stopped(pidfile)

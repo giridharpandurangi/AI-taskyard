@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from ai_taskyard.procs import child_env, kill_tree, new_process_group, start_reader
+from ai_taskyard.procs import Program, child_env, kill_tree, start_reader
 from ai_taskyard.runners.base import (
     CheckResult,
     FailureKind,
@@ -182,17 +182,16 @@ class CommandHandle:
         self._stop_reason: str | None = None
         self._done = threading.Event()
         self._result: RunResult | None = None
-        self._proc: subprocess.Popen[bytes] | None = None
+        self._proc: Program | None = None
 
         try:
-            self._proc = subprocess.Popen(
+            self._proc = Program(
                 argv,
                 cwd=request.workdir,
                 env=child_env(),
                 stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                **new_process_group(),
             )
         except OSError as exc:
             kind = FailureKind.MISSING if isinstance(exc, FileNotFoundError) else FailureKind.CRASH
@@ -265,8 +264,8 @@ class CommandHandle:
         except subprocess.TimeoutExpired:
             with self._lock:
                 self._stop_reason = self._stop_reason or FailureKind.TIMEOUT
-            kill_tree(self._proc)
-        # Programs the tool started may still hold the output pipe open; don't wait forever.
+        # Also programs the tool left running when it ended, which may hold its output open.
+        kill_tree(self._proc)
         self._reader.join(timeout=10)
         duration = time.monotonic() - self._started
         output = self.output_so_far()

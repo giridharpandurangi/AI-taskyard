@@ -64,6 +64,44 @@ def new_process_group() -> dict:
     return {"start_new_session": True}
 
 
+class Program(subprocess.Popen):
+    """A program started in its own group, so `kill_tree` stops it with every program it
+    starts, also ones still running after it ended. On Windows the group is a job object
+    (see winjob.py), which Windows also ends if AI Taskyard itself is killed."""
+
+    def __init__(self, args, **kwargs) -> None:
+        self._job: int | None = None
+        self._job_lock = threading.Lock()
+        if os.name != "nt":
+            super().__init__(args, **new_process_group(), **kwargs)
+            return
+        from ai_taskyard import winjob
+
+        # Started paused, so it can't start anything before it is in its job.
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | winjob.CREATE_SUSPENDED
+        super().__init__(args, creationflags=flags, **kwargs)
+        self._job = winjob.job_for(self.pid)  # None if Windows refused: taskkill, as before
+        if not winjob.resume(self.pid):
+            self.kill()
+            self.wait()
+            self.end_job()
+            for stream in (self.stdin, self.stdout, self.stderr):
+                if stream is not None:
+                    stream.close()
+            raise OSError("the program started but could not be let run")
+
+    def end_job(self) -> bool:
+        """Windows: stop everything in the program's job. False if it has none (any more)."""
+        with self._job_lock:
+            job, self._job = self._job, None
+        if job is None:
+            return False
+        from ai_taskyard import winjob
+
+        winjob.end(job)
+        return True
+
+
 def process_of(handle: object) -> tuple[int, str]:
     """The process number of a run's program, and when it started (see `process_started`), or
     (0, "") for a run with no program of its own."""
@@ -141,29 +179,50 @@ def stop_left_behind(pid: int, started: str) -> bool:
     return True
 
 
-def kill_tree(proc: subprocess.Popen) -> None:
-    """Stop a program and every program it started."""
-    if proc.poll() is not None:
-        return
+def kill_tree(proc: subprocess.Popen, grace_s: float = 5.0) -> None:
+    """Stop a program and every program it started: also, once it has ended, any it left
+    running, and any that ignore the polite request to stop. Called when a run ends, however
+    it ended, so nothing a run started outlives it."""
     if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-            capture_output=True,
-            check=False,
-        )
+        if not (isinstance(proc, Program) and proc.end_job()) and proc.poll() is None:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                check=False,
+            )
     else:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-            proc.wait(timeout=5)
-        except ProcessLookupError:
-            pass
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
+        _end_group(proc, grace_s)
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
         proc.kill()
+
+
+def _end_group(proc: subprocess.Popen, grace_s: float) -> None:
+    """POSIX: ask everything in the program's group to stop, and make whatever is still there
+    after `grace_s` stop. The group, numbered after the program (start_new_session), lasts
+    while anything is left in it, even after the program ended, and its number isn't given
+    to another program until then."""
+    group = proc.pid
+    if not _signal_group(group, signal.SIGTERM):
+        return  # nothing left in it
+    deadline = time.monotonic() + grace_s
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=grace_s)
+    while time.monotonic() < deadline and _signal_group(group, 0):
+        time.sleep(0.05)
+    _signal_group(group, signal.SIGKILL)
+
+
+def _signal_group(group: int, sig: int) -> bool:
+    """Send `sig` to a process group; False if nothing is left in it."""
+    try:
+        os.killpg(group, sig)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # something is there, but not ours to signal
+    return True
 
 
 def start_reader(proc: subprocess.Popen, on_text: Callable[[str], None]) -> threading.Thread:
@@ -228,7 +287,7 @@ def run_shell(
                 cut = True
 
     try:
-        proc = subprocess.Popen(
+        proc = Program(
             command,
             shell=True,
             cwd=cwd,
@@ -236,7 +295,6 @@ def run_shell(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             env=child_env(env),
-            **new_process_group(),
         )
     except OSError as exc:
         return ShellOutcome(None, "", time.monotonic() - started, start_error=str(exc))
@@ -256,8 +314,8 @@ def run_shell(
                 timed_out = True
             else:
                 continue
-            kill_tree(proc)
             break
+    kill_tree(proc)  # with what it started, still running or left running after it ended
     reader.join(timeout=10)
     with lock:
         output = "".join(chunks)

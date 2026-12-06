@@ -1,4 +1,5 @@
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -398,3 +399,63 @@ def test_writing_a_task_file_replaces_a_link(tmp_path):
     assert not (folder / "report.md").is_symlink()
     assert (folder / "report.md").read_text(encoding="utf-8") == "# Report\n"
     assert [p.name for p in folder.iterdir() if p.name.startswith(".new-")] == []
+
+
+# A helper that won't stop when asked politely, and a program that starts it and either ends
+# straight away or keeps going. The helper shares the program's output, like real helpers.
+HELPER = """
+import os, pathlib, signal, sys, time
+if os.name != "nt":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+path = pathlib.Path(sys.argv[1])
+path.with_suffix(".tmp").write_text(str(os.getpid()))
+os.replace(path.with_suffix(".tmp"), path)
+time.sleep(120)
+"""
+LEADER = """
+import pathlib, subprocess, sys, time
+subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]])
+path = pathlib.Path(sys.argv[2])
+deadline = time.monotonic() + 30
+while not path.exists() and time.monotonic() < deadline:
+    time.sleep(0.05)
+print("helper started", flush=True)
+time.sleep(float(sys.argv[3]))
+"""
+
+
+def program_with_a_helper(folder, then_sleep: float) -> tuple[list[str], object]:
+    """The command for a program that starts a helper, and the file the helper's process
+    number will be in."""
+    (folder / "helper.py").write_text(HELPER, encoding="utf-8")
+    (folder / "leader.py").write_text(LEADER, encoding="utf-8")
+    pidfile = folder / "helper.pid"
+    leader, helper = str(folder / "leader.py"), str(folder / "helper.py")
+    return [sys.executable, leader, helper, str(pidfile), str(then_sleep)], pidfile
+
+
+def assert_stopped(pidfile) -> None:
+    """The helper is no longer running (stopped here if it is, so no test leaves it going)."""
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 10
+    while process_started(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    left = bool(process_started(pid))
+    if left:
+        os.kill(pid, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
+    assert not left, "a program the command started was left running"
+
+
+@pytest.mark.parametrize("then_sleep, timeout_s", [(0, 60), (60, 3)], ids=["ends", "time-limit"])
+def test_a_command_leaves_nothing_running(tmp_path, then_sleep, timeout_s):
+    """Security audit NV-09: a helper a test command left running when it ended, or one that
+    ignored the polite stop at the time limit, kept running after the check, in the worker's
+    worktree with AI-written code."""
+    argv, pidfile = program_with_a_helper(tmp_path, then_sleep)
+    started = time.monotonic()
+    outcome = run_shell(" ".join(f'"{a}"' for a in argv), cwd=tmp_path, timeout_s=timeout_s)
+    assert "helper started" in outcome.output
+    assert outcome.timed_out == bool(then_sleep)
+    assert outcome.ok == (not then_sleep)
+    assert time.monotonic() - started < timeout_s + 15
+    assert_stopped(pidfile)
