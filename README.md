@@ -39,6 +39,9 @@ Create a workspace (the folder where AI Taskyard keeps its tasks and settings,
 ai-taskyard init
 ```
 
+A new workspace folder is made yours alone: another account on the computer that could change
+its settings could have commands run as you. `doctor` warns if a workspace isn't.
+
 Add a task from the command line, then look at it:
 
 ```sh
@@ -131,14 +134,17 @@ in and opens the folder.
   opened read-only: AI Taskyard never changes, moves or marks your email, and remembers
   which emails it has taken.
 - Emails from senders not in `allow_senders` are skipped, and you're told; only their sender
-  and subject are downloaded. Emails over 25 MB are skipped too.
+  and subject are downloaded. So are emails whose From line is so malformed that the address
+  in it is a guess. Emails over 25 MB are skipped too.
 - The subject becomes the title. Start it with a project's name in brackets, like
   `[shop] Fix the login page`, to pick the project (`Re:` and `Fwd:` are dropped).
   `project:` front matter at the top of the email also works, and with only one project in
   `config.toml` nothing is needed.
 - The task's text is the email's body (its HTML turned into text, if it has no plain text),
   then each attachment the inbox could read (text, Markdown, PDF, Word) and each forwarded
-  email. The email itself is kept in the task's `source/` folder as an `.eml` file.
+  email. Attachments are read until the text reaches what a task takes (100,000 characters),
+  and at most 50 of them; the task says how many weren't. The email itself is kept in the
+  task's `source/` folder as an `.eml` file.
 - Email is not trusted: each task waits for your approval, and no AI reads it, the splitter
   included, before you approve it. An email asking for several things is split like any input.
 - **Anyone can fake a From address.** So each email task gets a note with your mail server's
@@ -212,7 +218,9 @@ A finished task leaves its branch for you to review and merge; AI Taskyard never
 merges. Several tasks run side by side, up to `max_workers`. Every AI run's output is saved in
 the task's `runs/` folder, with anything that looks like a secret hidden, and the values of
 the environment variables named in `password_env` and in a project's `required_env` (8
-characters or longer).
+characters or longer). When a run ends, however it ends, everything it started is stopped
+too, so no helper a test command or AI tool left behind keeps running. On Windows, a program
+left in the working folder (a `node.cmd`, say) never runs in place of the real one.
 
 Write "done when" items in the task file, and the verifier checks each one (with none, the
 orchestrator writes them):
@@ -343,6 +351,10 @@ Problems with the AI tool itself are handled the same way every time, without as
 | A rate limit ("too many requests") | Waits 1, 2, 4, 8, 8... minutes between tries, for up to 30 minutes |
 | A sign-in, trust or permission prompt, a lost login, or the tool isn't installed | Pauses that runner for every task and asks you. AI Taskyard never signs in for you |
 | A full disk (under 1 GB free) | Pauses all new work |
+
+Prompts, rate limits and lost logins are spotted in the last 30 lines of the tool's output,
+where it prints its own messages, so a failing test that says "401 Unauthorized" earlier on
+doesn't pause the runner.
 
 A **watcher** keeps an eye on every AI run. In its first 2 minutes (`worker_startup_seconds`)
 a run must print something or change a file; one stuck at a prompt, or doing nothing, pauses
