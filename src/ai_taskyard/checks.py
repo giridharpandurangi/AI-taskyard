@@ -36,6 +36,7 @@ from ai_taskyard.worktrees import (
     TASK_FOLDER,
     DiffTooBig,
     WorktreeError,
+    added_by_commit,
     added_lines,
     changed_files,
     commit_count,
@@ -294,19 +295,39 @@ def evidence_check(project: Project, base: str, head: str, report: str) -> Evide
                 f"it changes {path}: {TASK_FOLDER}/ is AI Taskyard's own folder, never part of "
                 "a change"
             )
-    try:
-        for added in added_lines(project.path, base, head):
-            kinds = find_secrets(added.text)
-            if kinds:
-                result.problems.append(
-                    f"{added.path} line {added.line} looks like it contains a secret ({kinds[0]})"
-                )
-    except DiffTooBig as exc:
-        result.problems.append(str(exc))
+    result.problems += _secrets_added(project, base, head)
     result.high_risk_paths = [
         path for path in changed if any(path_matches(path, r) for r in project.high_risk_paths)
     ]
     return result
+
+
+def _secrets_added(project: Project, base: str, head: str) -> list[str]:
+    """Anything that looks like a secret in what the branch adds, then in what each of its
+    commits adds: one taken out again by a later commit is still in the branch's history, and
+    a merge that keeps history would publish it."""
+    problems: list[str] = []
+    found: set[tuple[str, str]] = set()
+    try:
+        for added in added_lines(project.path, base, head):
+            kinds = find_secrets(added.text)
+            if kinds:
+                found.add((added.path, kinds[0]))
+                problems.append(
+                    f"{added.path} line {added.line} looks like it contains a secret ({kinds[0]})"
+                )
+        for added in added_by_commit(project.path, base, head):
+            kinds = find_secrets(added.text)
+            if kinds and (added.path, kinds[0]) not in found:
+                found.add((added.path, kinds[0]))
+                problems.append(
+                    f"commit {added.commit[:12]} adds what looks like a secret ({kinds[0]}) to "
+                    f"{added.path}; a later commit takes it out, but it stays in the branch's "
+                    "history. Make the branch again without it, from the commit it started at"
+                )
+    except DiffTooBig as exc:
+        problems.append(str(exc))
+    return problems
 
 
 def path_matches(path: str, rule: str) -> bool:

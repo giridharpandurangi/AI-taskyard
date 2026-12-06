@@ -313,6 +313,23 @@ def test_evidence_check_fails_a_change_too_big_to_check(project, monkeypatch):
     assert evidence_check(project, base, head, "Did it.").ok
 
 
+def test_evidence_check_reads_every_commit_for_secrets(project):
+    """Security audit F-16: a key added, then taken out, stays in the branch's history."""
+    base, added = base_and_head(project, {"config.py": f"KEY = '{KEY}'\n"})
+    head = commit_file(project.path, "config.py", "KEY = os.environ['KEY']\n", "take it out")
+    result = evidence_check(project, base, head, "Did it.")
+    assert result.problems == [
+        f"commit {added[:12]} adds what looks like a secret (AWS access key) to config.py; a "
+        "later commit takes it out, but it stays in the branch's history. Make the branch again "
+        "without it, from the commit it started at"
+    ]
+    # A key still there is named once, where it is now.
+    head = commit_file(project.path, "config.py", f"\nKEY = '{KEY}'\n", "put it back")
+    assert evidence_check(project, base, head, "Did it.").problems == [
+        "config.py line 2 looks like it contains a secret (AWS access key)"
+    ]
+
+
 def test_evidence_check_without_commits(project):
     base, head = base_and_head(project, {})
     assert evidence_check(project, base, head, "Done.").problems == [

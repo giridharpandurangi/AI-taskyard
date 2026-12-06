@@ -421,6 +421,24 @@ def added_lines(repo: Path, base: str, head: str) -> Iterator[AddedLine]:
     yield from _added(_git_lines(args, repo, MAX_CHECKED_DIFF))
 
 
+def added_by_commit(repo: Path, base: str, head: str) -> Iterator[AddedLine]:
+    """The lines each commit between two commits added, oldest first, so a line one commit
+    adds and a later one takes out is here too. Merges are left out: what a merge brings in is
+    in the commits it merges. Raises DiffTooBig past MAX_CHECKED_DIFF bytes."""
+    args = [
+        *_EXACT_NAMES,
+        "log",
+        "--reverse",
+        "--format=%x00%H",
+        "-p",
+        *_PLAIN_DIFF,
+        "--no-renames",
+        "-U0",
+        f"{base}..{head}",
+    ]
+    yield from _added(_git_lines(args, repo, MAX_CHECKED_DIFF))
+
+
 def _added(lines: Iterable[bytes]) -> Iterator[AddedLine]:
     """The added lines in a `-U0` diff. Header lines are read only between hunks, and each
     hunk's line counts say where it ends, so an added line that looks like a header (`++ x`
