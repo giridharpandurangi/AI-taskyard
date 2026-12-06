@@ -120,7 +120,9 @@ allow_senders = ["you@example.com"]  # only emails from these addresses are take
 
 The login stays out of `config.toml`: put the mailbox's user name and password in the
 environment variables `AI_TASKYARD_IMAP_USER` and `AI_TASKYARD_IMAP_PASSWORD` (or other names,
-set with `username_env` and `password_env`). Use an app password if your provider offers them;
+set with `username_env` and `password_env`). Programs AI Taskyard starts (your project's
+commands, the AI tools, git) don't get these two variables. Use an app password if your provider
+offers them;
 signing in through a browser (OAuth) isn't supported. Then run `ai-taskyard doctor`, which logs
 in and opens the folder.
 
@@ -195,7 +197,10 @@ more to do without you. To have `run` start by itself and keep running, see
    folder). A change to `high_risk_paths` makes the task high risk;
 4. starts the **verifier** AI in its own throwaway copy. It sees the task, the "done when"
    items and the diff, but not the worker's report, and writes a verdict on each item;
-5. runs your `test_command` itself: no test may fail that wasn't already failing;
+5. runs your `test_command` itself: no test may fail that wasn't already failing. This runs
+   the worker's code with your permissions, not inside the AI tool's sandbox. To contain it,
+   put a sandbox or container in `test_command` itself, for example with Docker on Linux or
+   macOS: `docker run --rm -v "$PWD":/work -w /work python:3.12 sh -c "pip install -e . && pytest"`;
 6. closes the task. High-risk work waits for your sign-off first.
 
 A finished task leaves its branch for you to review and merge; AI Taskyard never pushes or

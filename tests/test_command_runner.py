@@ -188,3 +188,16 @@ def test_failed_handle():
     assert not handle.is_running()
     handle.stop()
     assert handle.result().output == "nope"
+
+
+def test_ai_tools_dont_get_the_mailbox_login(tmp_path, monkeypatch):
+    """Security audit F-06: the AI tool gets AI Taskyard's environment without the login."""
+    monkeypatch.setenv("AI_TASKYARD_IMAP_PASSWORD", "dummy-password")
+    monkeypatch.setenv("EXAMPLE_API_URL", "http://example.invalid")
+    show = (
+        "import os; print('login', os.environ.get('AI_TASKYARD_IMAP_PASSWORD'), "
+        "os.environ.get('EXAMPLE_API_URL'))"
+    )
+    spec = CommandSpec(name="env", command=[sys.executable, "-c", show], prompt="stdin")
+    result = run_and_wait(CommandRunner(spec), request(tmp_path))
+    assert "login None http://example.invalid" in result.output

@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 
+from ai_taskyard.procs import hide_from_children
+
 DEFAULT_WORKSPACE = "~/ai-taskyard-home"
 WORKSPACE_ENV = "AI_TASKYARD_HOME"
 CONFIG_NAME = "config.toml"
@@ -242,6 +244,7 @@ def _parse_email(table: dict) -> EmailSettings:
         folder=_string(table, "folder", label, "").strip(),
         allow_senders=[s.lower() for s in _string_list(table, "allow_senders", label)],
     )
+    hide_from_children(settings.username_env, settings.password_env)
     for sender in settings.allow_senders:
         if not EMAIL_ADDRESS_RE.match(sender):
             raise ConfigError(f"[{label}] allow_senders: {sender!r} isn't an email address")

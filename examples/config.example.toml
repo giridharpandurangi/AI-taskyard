@@ -8,6 +8,8 @@ workspace = "~/ai-taskyard-home"
 path = "~/code/example-app"
 base_branch = "main"
 test_command = "make test"       # runs in a fresh copy: include any setup, like "npm ci && npm test"
+                                 # It runs the worker's code with your permissions; to contain it,
+                                 # put a sandbox or container in the command (see README.md)
 lint_command = "make lint"
 required_env = ["EXAMPLE_API_URL"]
 preflight_commands = ["make deps-check"]

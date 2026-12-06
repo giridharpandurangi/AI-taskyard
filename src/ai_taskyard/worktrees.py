@@ -15,6 +15,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from ai_taskyard.procs import child_env
+
 
 class WorktreeError(Exception):
     """A worktree couldn't be created or removed."""
@@ -43,7 +45,7 @@ def git(args: list[str], cwd: Path | None = None, timeout_s: float = 120) -> Git
             timeout=timeout_s,
             check=False,
             stdin=subprocess.DEVNULL,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+            env=child_env({"GIT_TERMINAL_PROMPT": "0"}),
         )
     except subprocess.TimeoutExpired:
         return GitResult(False, "", f"git {' '.join(args[:2])} took longer than {timeout_s}s")

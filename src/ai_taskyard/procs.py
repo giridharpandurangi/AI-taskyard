@@ -16,6 +16,24 @@ from pathlib import Path
 
 MAX_KEPT_OUTPUT = 200_000  # characters; the end of the output is kept, where results usually are
 
+# The mailbox login is for AI Taskyard alone (SPEC.md 6.12): no program it starts gets it, not
+# the project's commands, the AI tools or git. These are the default names; the email settings
+# can name others, which config.py adds.
+_HIDDEN = {"AI_TASKYARD_IMAP_USER", "AI_TASKYARD_IMAP_PASSWORD"}
+
+
+def hide_from_children(*names: str) -> None:
+    """Never pass these environment variables to a program AI Taskyard starts."""
+    _HIDDEN.update(name.upper() for name in names)
+
+
+def child_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment for a program AI Taskyard starts: its own without the mailbox login,
+    plus `extra`."""
+    env = {name: value for name, value in os.environ.items() if name.upper() not in _HIDDEN}
+    env.update(extra or {})
+    return env
+
 
 def new_process_group() -> dict:
     """Popen settings that put the program in its own group, so it can be stopped as a whole."""
@@ -89,7 +107,8 @@ def run_shell(
     env: Mapping[str, str] | None = None,
     stop: threading.Event | None = None,
 ) -> ShellOutcome:
-    """Run one of the project's own commands (like `make test`) through the system shell.
+    """Run one of the project's own commands (like `make test`) through the system shell,
+    with AI Taskyard's environment minus the mailbox login, plus `env`.
 
     Setting `stop` ends it early, with anything it started.
     """
@@ -114,7 +133,7 @@ def run_shell(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            env=dict(env) if env is not None else None,
+            env=child_env(env),
             **new_process_group(),
         )
     except OSError as exc:

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from ai_taskyard.procs import kill_tree, new_process_group, start_reader
+from ai_taskyard.procs import child_env, kill_tree, new_process_group, start_reader
 from ai_taskyard.runners.base import (
     CheckResult,
     FailureKind,
@@ -105,6 +105,7 @@ class CommandRunner:
         try:
             done = subprocess.run(
                 [version_program, *self.spec.version_command[1:]],
+                env=child_env(),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=VERSION_TIMEOUT_S,
@@ -181,6 +182,7 @@ class CommandHandle:
             self._proc = subprocess.Popen(
                 argv,
                 cwd=request.workdir,
+                env=child_env(),
                 stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,

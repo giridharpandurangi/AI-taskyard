@@ -207,3 +207,52 @@ def test_git_in_a_folder_git_doesnt_know_fails_cleanly(tmp_path):
     with pytest.raises(WorktreeError):
         worktree_git_dir(repo, stray)
     assert not commit_leftovers(repo, stray, "x").committed
+
+
+# --- programs AI Taskyard starts don't get the mailbox login (security audit F-06) ------------
+
+
+@pytest.fixture
+def hidden(monkeypatch):
+    """procs' list of hidden variables, put back as it was after the test."""
+    from ai_taskyard import procs
+
+    monkeypatch.setattr(procs, "_HIDDEN", set(procs._HIDDEN))
+    return procs
+
+
+SHOW_ENV = (
+    "import os; print([os.environ.get(n) for n in "
+    "('AI_TASKYARD_IMAP_USER', 'AI_TASKYARD_IMAP_PASSWORD', 'MY_MAIL_PW', 'EXAMPLE_API_URL')])"
+)
+
+
+def test_project_commands_dont_get_the_mailbox_login(tmp_path, monkeypatch, hidden):
+    monkeypatch.setenv("AI_TASKYARD_IMAP_USER", "bot@example.com")
+    monkeypatch.setenv("AI_TASKYARD_IMAP_PASSWORD", "dummy-password")
+    monkeypatch.setenv("MY_MAIL_PW", "another-dummy-password")
+    monkeypatch.setenv("EXAMPLE_API_URL", "http://example.invalid")
+    hidden.hide_from_children("my_mail_pw")
+    command = f'{PY} -c "{SHOW_ENV}"'
+    outcome = run_shell(command, cwd=tmp_path, timeout_s=60)
+    assert outcome.output.strip() == "[None, None, None, 'http://example.invalid']"
+    handed = run_shell(command, cwd=tmp_path, timeout_s=60, env={"MY_MAIL_PW": "x"})
+    assert handed.output.strip() == "[None, None, 'x', 'http://example.invalid']"
+
+
+def test_email_settings_name_the_variables_to_hide(tmp_path, monkeypatch, hidden):
+    from ai_taskyard.config import load_config
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.toml").write_text(
+        '[intake.email]\nusername_env = "SHOP_MAIL_USER"\npassword_env = "SHOP_MAIL_PW"\n',
+        encoding="utf-8",
+    )
+    load_config(home)
+    monkeypatch.setenv("SHOP_MAIL_PW", "dummy-password")
+    monkeypatch.setenv("EXAMPLE_API_URL", "http://example.invalid")
+    env = hidden.child_env({"EXTRA": "1"})
+    assert "SHOP_MAIL_PW" not in {name.upper() for name in env}
+    assert env["EXAMPLE_API_URL"] == "http://example.invalid"
+    assert env["EXTRA"] == "1"
